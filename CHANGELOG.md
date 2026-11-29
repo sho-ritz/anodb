@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased — PostgreSQL server driver
+## 0.13.0 — moving NestJS / Prisma apps
+
+- `npx @anodb/cli init` moves an existing NestJS / Prisma app onto anoDB on a PostgreSQL server.
+  Each step asks first.
+  - **Database.** The default URL is a database of its own next to `DATABASE_URL`
+    (`app` → `app_anodb`), created when it does not exist.
+  - **Prisma.** It generates the anoDB schema from the Prisma models and rewrites `schema.prisma`
+    to anoDB's table shape: a `(space, id)` key, nullable columns and `BigInt` times. Relation
+    fields are dropped.
+    - It points `DATABASE_URL` at anoDB's database and keeps the old one as
+      `ANODB_PREVIOUS_DATABASE_URL`.
+    - It removes `prisma migrate` from the scripts and runs `prisma generate`.
+    - It copies the existing rows, keeping their ids, and anoDB commits them before init exits.
+  - **NestJS.** It generates `src/anodb/anodb.module.ts`, a global module whose `ANODB` provider
+    is the Kysely API, and adds it to `AppModule`.
+  - **Flags.** `--no-prisma`, `--no-import` and `--no-wire` turn those steps off.
+- The generated files import `./schema.js` when TypeScript uses node16 / nodenext resolution.
+- `@anodb/core` can now be `require`d from CommonJS (a `default` export condition, using
+  Node's `require(esm)`), e.g. NestJS projects compiled to CommonJS.
+
+## 0.13.0 — PostgreSQL server driver
 
 - `pgDriver(pool)`: anoDB on a PostgreSQL server (node-postgres `Pool`, e.g. Postgres in Docker),
   with the same behaviour as PGlite: native Postgres tables, Kysely compiled to Postgres, and
@@ -20,7 +40,7 @@
 - `npm run test:pg` runs the whole test suite on a PostgreSQL server, with one fresh database per
   test. `docker-compose.test.yml` starts one.
 
-## Unreleased — self-hosted relay on Cloudflare
+## 0.13.0 — self-hosted relay on Cloudflare
 
 - `npx anodb relay deploy`: deploys a Nostr relay to your Cloudflare account, on Workers with a
   SQLite-backed Durable Object. It uses Wrangler's browser login and prints the `wss://` URL.
@@ -29,7 +49,7 @@
 - The relay supports NIP-01, 09, 11 and 77. By default it accepts only the kinds anoDB uses.
   Subscriptions are stored in SQL, so they survive WebSocket hibernation.
 
-## Unreleased — server-confirmed tables
+## 0.13.0 — server-confirmed tables
 
 - `confirmed(def, { by })`: only the given identity (your server) may write the table. Every
   device enforces this, including for snapshots, which can no longer vouch for these cells unless
@@ -39,7 +59,7 @@
   request), and writes the result to the request's space in the same commit. It is idempotent
   across restarts.
 
-## Unreleased — PGlite (Postgres) driver
+## 0.13.0 — PGlite (Postgres) driver
 
 anoDB can now store its data in **Postgres via [PGlite](https://pglite.dev)**, so it runs on a server
 next to Prisma, Drizzle or any other tool that talks to the same database.

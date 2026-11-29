@@ -9,8 +9,22 @@ import { createDelegation } from '../identity.js'
 import { bytesToBase64 } from '../keystore/env.js'
 import { TAG, WRAP_KIND } from '../protocol.js'
 import { RelayPool, normalizeRelayUrl } from '../relay-pool.js'
+import { quoteIdent } from '../schema.js'
 import { localSigner } from '../signer.js'
+import type { ColumnType } from '../types.js'
 import { type Lang, type Messages, detectLang, messages } from './i18n.js'
+import { findAppModule, nestModuleTemplate, wireNestModule } from './nest.js'
+import {
+  type PrismaSchema,
+  anodbTables,
+  droppedFields,
+  findPrismaSchema,
+  parsePrismaSchema,
+  rewritePrismaSchema,
+  siblingDatabaseUrl,
+  splitDatabaseUrl,
+  withoutPrismaMigrate,
+} from './prisma.js'
 
 export type Env = 'browser' | 'tauri' | 'electron' | 'expo' | 'node'
 export type Framework = 'react' | 'vue' | 'svelte' | 'none'
@@ -48,8 +62,12 @@ export interface InitFlags {
   relays?: string[]
   check?: boolean
   install?: boolean
-  /** Wrap the app in <DBProvider> automatically (React). */
+  /** Wrap the app in <DBProvider> automatically (React), or add AnodbModule to AppModule (NestJS). */
   wire?: boolean
+  /** PostgreSQL + Prisma: move the Prisma models onto anoDB (schema, schema.prisma, DATABASE_URL). */
+  prisma?: boolean
+  /** PostgreSQL + Prisma: copy the existing rows into anoDB. */
+  importData?: boolean
   yes?: boolean
   force?: boolean
 }
@@ -64,6 +82,8 @@ export interface InitDeps {
   /** Relay check; default publishes and reads back a throwaway envelope. */
   checkRelay?: (url: string) => Promise<boolean>
   env?: Record<string, string | undefined>
+  /** Run the project's Prisma CLI (`prisma generate`); default spawns `npx prisma`. */
+  runPrisma?: (args: string[], cwd: string) => Promise<void>
 }
 
 export interface InitResult {
@@ -74,8 +94,14 @@ export interface InitResult {
   files: string[]
   recoveryKey: string | null
   packages: string[]
-  /** File the provider was wired into, if any. */
+  /** File the provider (or NestJS module) was wired into, if any. */
   wired: string | null
+  /** PostgreSQL: whether init created the database. */
+  createdDatabase?: boolean
+  /** Prisma models moved onto anoDB. */
+  prismaModels?: string[]
+  /** Rows copied from the previous database, per table. */
+  imported?: Record<string, number>
 }
 
 const PACKAGES: Record<Env, string[]> = {
@@ -128,16 +154,34 @@ export function detectDatabase(cwd: string, env: Env = 'node'): Database {
 }
 
 /** `DATABASE_URL` from the environment or the project's .env (what Prisma / TypeORM already use). */
-function existingDatabaseUrl(cwd: string, env: Record<string, string | undefined>): string | null {
-  if (env.ANODB_DATABASE_URL) return env.ANODB_DATABASE_URL
-  if (env.DATABASE_URL) return env.DATABASE_URL
+function existingDatabaseUrl(cwd: string, env: Record<string, string | undefined>): { url: string; anodb: boolean } | null {
+  const vars: Record<string, string> = {}
   const path = join(cwd, '.env')
-  if (!existsSync(path)) return null
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const m = /^\s*(?:ANODB_DATABASE_URL|DATABASE_URL)\s*=\s*"?([^"\s]+)"?/.exec(line)
-    if (m) return m[1]!
+  if (existsSync(path)) {
+    for (const line of readFileSync(path, 'utf8').split('\n')) {
+      const m = /^\s*(ANODB_DATABASE_URL|DATABASE_URL)\s*=\s*["']?([^"'\s]+)["']?/.exec(line)
+      if (m) vars[m[1]!] = m[2]!
+    }
   }
-  return null
+  const anodb = env.ANODB_DATABASE_URL ?? vars.ANODB_DATABASE_URL
+  if (anodb) return { url: anodb, anodb: true }
+  const app = env.DATABASE_URL ?? vars.DATABASE_URL
+  return app ? { url: app, anodb: false } : null
+}
+
+/** Whether relative imports need an explicit \`.js\` (JavaScript, or TypeScript with node16 / nodenext resolution). */
+export function needsJsExtension(cwd: string, ts: boolean): boolean {
+  if (!ts) return true
+  try {
+    return /"module(?:Resolution)?"\s*:\s*"node(?:16|18|20|next)"/i.test(readFileSync(join(cwd, 'tsconfig.json'), 'utf8'))
+  } catch {
+    return false
+  }
+}
+
+const hasDep = (cwd: string, name: string) => {
+  const pkg = readPackageJson(cwd)
+  return name in { ...pkg.dependencies, ...pkg.devDependencies }
 }
 
 interface PackageJson {
@@ -319,6 +363,9 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
   // ②' database (where anoDB runs in Node)
   let db: Database = 'sqlite'
   let databaseUrl: string | null = null
+  let previousUrl: string | null = null
+  let prisma: PrismaSchema | null = null
+  let importData = false
   if (supportsPglite(env)) {
     const detectedDb = detectDatabase(deps.cwd, env)
     const options: Array<readonly [Database, string]> = [
@@ -333,8 +380,23 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
       db = 'sqlite'
     }
     if (db === 'postgres') {
-      const known = existingDatabaseUrl(deps.cwd, deps.env ?? process.env) ?? DEFAULT_DATABASE_URL
+      const found = existingDatabaseUrl(deps.cwd, deps.env ?? process.env)
+      previousUrl = found?.anodb ? null : (found?.url ?? null)
+      // A database of its own next to the app's: Prisma's migrate would otherwise treat anoDB's tables as drift.
+      const known = found ? (found.anodb ? found.url : siblingDatabaseUrl(found.url)) : DEFAULT_DATABASE_URL
       databaseUrl = (await ask(flags.databaseUrl, () => p.input(m.dbUrl, known), known)).trim() || known
+      if (previousUrl === databaseUrl) previousUrl = null
+      // Prisma: move its models onto anoDB, and optionally their rows
+      const schemaPath = findPrismaSchema(deps.cwd)
+      const parsed = schemaPath ? parsePrismaSchema(readFileSync(join(deps.cwd, schemaPath), 'utf8'), schemaPath) : null
+      if (parsed && parsed.models.length > 0) {
+        if (await ask(flags.prisma, () => p.confirm(m.prismaAdopt(parsed.models.map((x) => x.name).join(', '), schemaPath!), true), true)) {
+          prisma = parsed
+          if (previousUrl && parsed.models.some((x) => !x.adopted)) {
+            importData = await ask(flags.importData, () => p.confirm(m.importData(redactUrl(previousUrl!)), true), true)
+          }
+        }
+      }
     }
   } else if (flags.db === 'pglite') {
     p.log(m.dbPgliteUnsupported)
@@ -388,6 +450,8 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
       ANODB_DEVICE_KEY: nsecEncode(deviceSk),
       ANODB_DELEGATION: bytesToBase64(new TextEncoder().encode(JSON.stringify(delegation))),
       ...(databaseUrl ? { ANODB_DATABASE_URL: databaseUrl } : {}),
+      // Prisma now reads and writes anoDB's database; the old URL is kept for going back.
+      ...(prisma && databaseUrl ? { DATABASE_URL: databaseUrl, ...(previousUrl ? { ANODB_PREVIOUS_DATABASE_URL: previousUrl } : {}) } : {}),
     }
     identity.fill(0)
   }
@@ -424,8 +488,23 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
     files.push(rel)
     p.log(`${m.wrote} ${rel}`)
   }
-  write(`${base}/schema.${ext}`, schemaTemplate())
-  write(`${base}/db.${ext}`, dbTemplate(env, appId, keyMode, relays, ts, db))
+  const imp = needsJsExtension(deps.cwd, ts) ? '.js' : ''
+  const tables = prisma ? anodbTables(prisma.models) : null
+  // NestJS: a global module instead of db.ts
+  const appModule = env === 'node' && hasDep(deps.cwd, '@nestjs/core') ? findAppModule(deps.cwd) : null
+  write(`${base}/schema.${ext}`, schemaTemplate(tables))
+  if (appModule) write(`${base}/anodb.module.${ext}`, nestModuleTemplate(db, appId, relays, imp))
+  else write(`${base}/db.${ext}`, dbTemplate(env, appId, keyMode, relays, ts, db, imp))
+  if (prisma) {
+    const rewritten = rewritePrismaSchema(prisma)
+    if (rewritten !== prisma.source) {
+      writeFileSync(join(deps.cwd, prisma.path), rewritten)
+      files.push(prisma.path)
+      p.log(`${m.wrote} ${prisma.path} ${m.prismaRewritten}`)
+    }
+    const changed = dropPrismaMigrate(deps.cwd)
+    if (changed.length) p.log(m.prismaScripts(changed.join(', ')))
+  }
   const providerFile = `${base}/provider.${ts ? 'tsx' : 'jsx'}`
   if (framework === 'react' && env !== 'node') write(providerFile, reactTemplate(ts, keyMode))
   if (envVars) {
@@ -454,8 +533,43 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
     if (ensureIgnored(join(deps.cwd, '.gitignore'), `${publicDir(deps.cwd)}/anodb/`)) p.log(m.assetsIgnored)
   }
 
+  // ⑧' PostgreSQL: create the database, regenerate Prisma Client, copy the rows
+  let createdDatabase = false
+  let imported: Record<string, number> | undefined
+  if (db === 'postgres' && databaseUrl) {
+    const pgMod = await loadPg(deps.cwd)
+    if (!pgMod) p.log(m.pgMissing)
+    else {
+      createdDatabase = await ensureDatabase(pgMod, databaseUrl, p, m)
+      if (prisma && importData && previousUrl && envVars && tables) {
+        try {
+          imported = await importRows(pgMod, { from: previousUrl, to: databaseUrl, appId, tables, prisma, env: envVars })
+          for (const [t, n] of Object.entries(imported)) p.log(m.imported(t, n))
+        } catch (e) {
+          p.log(m.importFailed((e as Error).message))
+        }
+      }
+    }
+  }
+  if (prisma) {
+    try {
+      await (deps.runPrisma ?? runPrismaCli)(['generate'], deps.cwd)
+      p.log(m.prismaGenerated)
+    } catch (e) {
+      p.log(m.prismaGenerateFailed((e as Error).message))
+    }
+  }
+
   // ⑨ wire <DBProvider> into the app
   let wired: string | null = null
+  if (appModule && files.includes(`${base}/anodb.module.${ext}`)) {
+    const doWire = await ask(flags.wire, () => p.confirm(m.wireNest(appModule), true), true)
+    if (doWire) {
+      const from = importPath(appModule, `${base}/anodb.module.${ext}`) + imp
+      wired = wireNestModule(deps.cwd, appModule, from) ? appModule : null
+      p.log(wired ? `${m.wiredNest} ${wired}` : m.wireNestManual)
+    }
+  }
   if (framework === 'react' && web && files.includes(providerFile)) {
     const doWire = await ask(flags.wire, () => p.confirm(m.wire, true), true)
     if (doWire) {
@@ -472,14 +586,179 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
   }
   p.log('')
   p.log(m.done)
-  if (env === 'node') p.log(m.nextNode)
+  if (appModule) p.log(m.nextNest)
+  else if (env === 'node') p.log(m.nextNode)
   else if (framework === 'react' && web) {
     if (!wired) p.log(m.nextWrap)
     p.log(m.nextReact)
   } else p.log(m.nextBrowser)
   if (db === 'pglite') p.log(m.nextPglite)
   if (db === 'postgres') p.log(m.nextPostgres)
-  return { env, framework, db, appId, files, recoveryKey, packages, wired }
+  if (prisma) {
+    p.log(m.nextPrisma)
+    const dropped = droppedFields(prisma.models)
+    if (dropped.length) p.log(m.nextPrismaDropped(dropped.join(', ')))
+  }
+  return {
+    env,
+    framework,
+    db,
+    appId,
+    files,
+    recoveryKey,
+    packages,
+    wired,
+    ...(db === 'postgres' ? { createdDatabase } : {}),
+    ...(prisma ? { prismaModels: prisma.models.map((x) => x.name) } : {}),
+    ...(imported ? { imported } : {}),
+  }
+}
+
+/** `postgres://user:secret@host/db` → `postgres://user:***@host/db` (for messages). */
+export function redactUrl(url: string): string {
+  try {
+    const u = new URL(url)
+    if (u.password) u.password = '***'
+    return u.toString()
+  } catch {
+    return url
+  }
+}
+
+function dropPrismaMigrate(cwd: string): string[] {
+  const path = join(cwd, 'package.json')
+  if (!existsSync(path)) return []
+  const raw = readFileSync(path, 'utf8')
+  const pkg = JSON.parse(raw) as PackageJson
+  if (!pkg.scripts) return []
+  const { scripts, changed } = withoutPrismaMigrate(pkg.scripts)
+  if (changed.length === 0) return []
+  pkg.scripts = scripts
+  const indent = /^(\s+)"/m.exec(raw)?.[1] ?? '  '
+  writeFileSync(path, `${JSON.stringify(pkg, null, indent)}\n`)
+  return changed
+}
+
+interface PgPool {
+  query(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>
+  end(): Promise<void>
+}
+type PgModule = { Pool: new (opts: { connectionString: string; connectionTimeoutMillis?: number }) => PgPool }
+
+/** node-postgres from the project (installed by init), else the one next to anoDB. */
+async function loadPg(cwd: string): Promise<PgModule | null> {
+  try {
+    const mod = createRequire(join(cwd, 'package.json'))('pg')
+    return (mod.default ?? mod) as PgModule
+  } catch {}
+  try {
+    const name = 'pg'
+    const mod = (await import(name)) as { default?: PgModule } & PgModule
+    return mod.default ?? mod
+  } catch {
+    return null
+  }
+}
+
+/** Create the database when it does not exist yet. Returns whether it was created. */
+async function ensureDatabase(pg: PgModule, url: string, p: Prompter, m: Messages): Promise<boolean> {
+  let name: string
+  let admin: string
+  try {
+    ;({ name, admin } = splitDatabaseUrl(url))
+  } catch {
+    return false
+  }
+  if (!name) return false
+  const pool = new pg.Pool({ connectionString: admin, connectionTimeoutMillis: 5000 })
+  try {
+    const { rows } = await pool.query('SELECT 1 FROM pg_database WHERE datname = $1', [name])
+    if (rows.length > 0) return false
+    await pool.query(`CREATE DATABASE ${quoteIdent(name)}`)
+    p.log(m.dbCreated(name))
+    return true
+  } catch (e) {
+    p.log(m.dbCreateFailed(name, (e as Error).message))
+    return false
+  } finally {
+    await pool.end()
+  }
+}
+
+/**
+ * Copy each model's rows from the previous database. anoDB opens once with the new keys and creates
+ * its tables; the rows go in as plain INSERTs (as Prisma would write them) and anoDB commits them
+ * before closing. Rows keep their ids; createdAt becomes the time of the copy.
+ */
+async function importRows(
+  pg: PgModule,
+  o: {
+    from: string
+    to: string
+    appId: string
+    tables: Record<string, Record<string, ColumnType>>
+    prisma: PrismaSchema
+    env: Record<string, string>
+  },
+): Promise<Record<string, number>> {
+  const [{ createAnoDB }, { pgDriver }, { envKeyStore }] = await Promise.all([import('../anodb.js'), import('../drivers/pg.js'), import('../keystore/env.js')])
+  const db = await createAnoDB({
+    appId: o.appId,
+    schema: o.tables,
+    driver: pgDriver(new pg.Pool({ connectionString: o.to }) as never),
+    keyStore: envKeyStore(o.env),
+    relays: [],
+  })
+  const rejected: string[] = []
+  db.onError((e) => {
+    if (e.code === 'rejected-write') rejected.push(e.message)
+  })
+  const from = new pg.Pool({ connectionString: o.from })
+  const to = new pg.Pool({ connectionString: o.to })
+  const counts: Record<string, number> = {}
+  try {
+    for (const model of o.prisma.models) {
+      if (model.adopted) continue
+      const cols = model.fields.filter((f) => f.anodb)
+      const ids = model.fields.filter((f) => f.id)
+      const idField = ids.length === 1 ? ids[0]! : null
+      const select = [...(idField ? [`${quoteIdent(idField.column)}::text AS "__anodb_id"`] : []), ...cols.map((c) => quoteIdent(c.column))]
+      if (select.length === 0) continue
+      let rows: Array<Record<string, unknown>>
+      try {
+        rows = (await from.query(`SELECT ${select.join(', ')} FROM ${quoteIdent(model.table)}`)).rows
+      } catch {
+        continue // no such table in the previous database
+      }
+      const names = [...(idField ? ['id'] : []), ...cols.map((c) => c.column)].map(quoteIdent)
+      for (const r of rows) {
+        const values = [...(idField ? [r.__anodb_id] : []), ...cols.map((c) => toColumn(r[c.column], c.anodb!))]
+        await to.query(`INSERT INTO ${quoteIdent(model.table)} (${names.join(', ')}) VALUES (${values.map((_, i) => `$${i + 1}`).join(', ')})`, values)
+      }
+      counts[model.table] = rows.length
+    }
+    await db.syncExternalWrites()
+  } finally {
+    await Promise.all([from.end(), to.end()])
+    await db.close()
+  }
+  if (rejected.length) throw new Error(rejected.join('; '))
+  return counts
+}
+
+function toColumn(v: unknown, type: ColumnType): unknown {
+  if (v === null || v === undefined) return null
+  if (v instanceof Date) return v.toISOString()
+  if (type === 'json') return JSON.stringify(v)
+  return v
+}
+
+function runPrismaCli(args: string[], cwd: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('npx', ['--no-install', 'prisma', ...args], { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`prisma ${args.join(' ')} exited with ${code}`))))
+    child.on('error', reject)
+  })
 }
 
 function writeEnv(path: string, vars: Record<string, string>): void {
@@ -523,7 +802,12 @@ export function DBProvider({ children, fallback = null }${ts ? ': { children: Re
 `
 }
 
-export function schemaTemplate(): string {
+export function schemaTemplate(tables: Record<string, Record<string, string>> | null = null): string {
+  const body = tables
+    ? Object.entries(tables)
+        .map(([t, cols]) => `  ${ident(t)}: { ${Object.entries(cols).map(([c, ty]) => `${ident(c)}: '${ty}'`).join(', ')} },`)
+        .join('\n')
+    : "  todo: { title: 'text', done: 'boolean' },"
   return `import { defineSchema } from '@anodb/core'
 
 // Each table automatically gets: id, space, createdAt, updatedAt, createdBy, updatedBy.
@@ -531,14 +815,25 @@ export function schemaTemplate(): string {
 // Rows go to your personal space by default (encrypted, only your devices).
 // Share with db.createSpace() + invitations. Only the creator may edit a row: owned({ ... }).
 export const schema = defineSchema({
-  todo: { title: 'text', done: 'boolean' },
+${body}
 })
 `
 }
 
-export function dbTemplate(env: Env, appId: string, keyMode: KeyMode, relays: string[] | null, ts: boolean, db: Database = 'sqlite'): string {
-  const relayLine = relays ? `\n    relays: ${JSON.stringify(relays)},` : ''
-  const schemaImport = `import { schema } from './schema${ts ? '' : '.js'}'`
+const ident = (s: string) => (/^[A-Za-z_$][\w$]*$/.test(s) ? s : JSON.stringify(s))
+
+export function dbTemplate(
+  env: Env,
+  appId: string,
+  keyMode: KeyMode,
+  relays: string[] | null,
+  ts: boolean,
+  db: Database = 'sqlite',
+  importExt: string = ts ? '' : '.js',
+): string {
+  const relayLine = relays ? `\n  relays: ${JSON.stringify(relays)},` : ''
+  const relayLineFn = relays ? `\n    relays: ${JSON.stringify(relays)},` : ''
+  const schemaImport = `import { schema } from './schema${importExt}'`
   const id = JSON.stringify(appId)
   const optsType = ts ? ': { onRecoveryKey?: (key: string) => void }' : ''
   const takesOpts = keyMode === 'recovery'
@@ -617,7 +912,7 @@ export async function openDB(${takesOpts ? `opts${optsType} = {}` : ''}) {
       read: (n) => readFile(join(dir, n)).then((b) => new Uint8Array(b)).catch(() => null),
       write: (n, d) => writeFile(join(dir, n), d, { mode: 0o600 }),
       remove: (n) => rm(join(dir, n), { force: true }),
-    }),${keyOptions(keyMode, ts)}${relayLine}
+    }),${keyOptions(keyMode, ts)}${relayLineFn}
   })
 }
 `
@@ -637,7 +932,7 @@ export async function openDB(${takesOpts ? `opts${optsType} = {}` : ''}) {
       getItem: (k) => SecureStore.getItemAsync(k),
       setItem: (k, v) => SecureStore.setItemAsync(k, v),
       deleteItem: (k) => SecureStore.deleteItemAsync(k),
-    }),${keyOptions(keyMode, ts)}${relayLine}
+    }),${keyOptions(keyMode, ts)}${relayLineFn}
   })
 }
 `
@@ -663,7 +958,7 @@ async function open(${takesOpts ? `opts${optsType}` : ''}) {
   return createAnoDB({
     appId: ${id},
     schema,
-    driver: await browserDriver({ name: ${id} }),${keyOptions(keyMode, ts)}${relayLine}
+    driver: await browserDriver({ name: ${id} }),${keyOptions(keyMode, ts)}${relayLineFn}
   })
 }
 `

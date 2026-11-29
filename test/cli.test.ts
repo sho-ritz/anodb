@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { type Prompter, copySqlJsAssets, detectDatabase, detectEnv, runInit, wireProvider } from '../src/cli/init.js'
+import { type Prompter, copySqlJsAssets, detectDatabase, detectEnv, needsJsExtension, runInit, wireProvider } from '../src/cli/init.js'
+import { wireNestModule } from '../src/cli/nest.js'
+import { anodbTables, droppedFields, parsePrismaSchema, rewritePrismaSchema, siblingDatabaseUrl, withoutPrismaMigrate } from '../src/cli/prisma.js'
 import { PGlite } from '@electric-sql/pglite'
 import { createAnoDB, defineSchema, pgDriver, pgliteDriver } from '../src/index.js'
 import { envKeyStore } from '../src/keystore/env.js'
@@ -213,8 +215,10 @@ describe('anodb init', () => {
     expect(s.questions[3]).toBe('PostgreSQL connection URL?')
     expect(res.db).toBe('postgres')
     const dotenv = readFileSync(join(cwd, '.env'), 'utf8')
-    expect(dotenv).toContain('DATABASE_URL="postgres://app:secret@db.local:5432/app"') // left as it was
-    expect(dotenv).toContain('ANODB_DATABASE_URL=postgres://app:secret@db.local:5432/app')
+    expect(dotenv).toContain('DATABASE_URL="postgres://app:secret@db.local:5432/app"') // left as it was (no Prisma schema)
+    // a database of its own on the same server
+    expect(dotenv).toMatch(/^ANODB_DATABASE_URL=postgres:\/\/app:secret@db\.local:5432\/app_anodb$/m)
+    expect(s.log.join('\n')).toContain('Could not create database app_anodb')
     // a project that uses PGlite keeps PGlite
     const lite = tmp()
     writeFileSync(join(lite, 'package.json'), JSON.stringify({ dependencies: { '@electric-sql/pglite': '0.5', pg: '8' } }))
@@ -291,5 +295,214 @@ describe('anodb init', () => {
     const s4 = scripted([])
     expect((await runInit({ yes: true, lang: 'en', env: 'expo', db: 'postgres' }, { cwd: tmp(), prompter: s4.p })).db).toBe('sqlite')
     expect(s4.log.join('\n')).toContain('only available for Node; using SQLite')
+  })
+})
+
+const PRISMA_SCHEMA = `generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Priority {
+  LOW
+  HIGH
+}
+
+model User {
+  id    String @id @default(uuid()) @db.Uuid
+  name  String
+  todos Todo[]
+
+  @@map("users")
+}
+
+model Todo {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title     String   @db.VarChar(200)
+  done      Boolean  @default(false)
+  priority  Priority @default(LOW)
+  dueAt     DateTime? @map("due_at")
+  tags      String[]
+  ownerId   String?  @db.Uuid
+  owner     User?    @relation(fields: [ownerId], references: [id])
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@map("todos")
+}
+`
+
+describe('anodb init: NestJS + Prisma on PostgreSQL', () => {
+  it('reads Prisma models and rewrites them to anoDB table shape', () => {
+    const parsed = parsePrismaSchema(PRISMA_SCHEMA)
+    expect(parsed.models.map((m) => [m.name, m.table])).toEqual([
+      ['User', 'users'],
+      ['Todo', 'todos'],
+    ])
+    expect(anodbTables(parsed.models)).toEqual({
+      users: { name: 'text' },
+      todos: { title: 'text', done: 'boolean', priority: 'text', due_at: 'text', tags: 'json', ownerId: 'text' },
+    })
+    expect(droppedFields(parsed.models)).toEqual(['User.todos', 'Todo.owner'])
+    const out = rewritePrismaSchema(parsed)
+    expect(out).toContain('enum Priority') // untouched
+    expect(out).toContain('generator client')
+    expect(out).toMatch(/model Todo \{[\s\S]*dueAt\s+String\?\s+@map\("due_at"\)[\s\S]*tags\s+Json\?[\s\S]*createdAt\s+BigInt\?[\s\S]*@@id\(\[space, id\]\)\n {2}@@map\("todos"\)\n\}/)
+    expect(out).not.toMatch(/@relation|Todo\[\]/)
+    // running it again changes nothing, and the tables come out the same
+    const again = parsePrismaSchema(out)
+    expect(again.models.every((m) => m.adopted)).toBe(true)
+    expect(rewritePrismaSchema(again)).toBe(out)
+    expect(anodbTables(again.models)).toEqual(anodbTables(parsed.models))
+  })
+
+  it('drops prisma migrate from scripts and derives a sibling database URL', () => {
+    expect(
+      withoutPrismaMigrate({
+        start: 'prisma migrate deploy && node dist/main.js',
+        'start:dev': 'prisma migrate deploy && nest start --watch',
+        'migrate:dev': 'prisma migrate dev',
+        test: 'jest && prisma migrate deploy',
+        build: 'nest build',
+      }),
+    ).toEqual({
+      scripts: { start: 'node dist/main.js', 'start:dev': 'nest start --watch', test: 'jest', build: 'nest build' },
+      changed: ['start', 'start:dev', 'migrate:dev', 'test'],
+    })
+    expect(siblingDatabaseUrl('postgresql://app:app@127.0.0.1:5432/app?schema=public')).toBe('postgresql://app:app@127.0.0.1:5432/app_anodb?schema=public')
+    expect(siblingDatabaseUrl('postgres://localhost')).toBe('postgres://localhost/postgres_anodb')
+  })
+
+  it('adds AnodbModule to the AppModule imports', () => {
+    const cwd = tmp()
+    mkdirSync(join(cwd, 'src'))
+    const file = 'src/app.module.ts'
+    writeFileSync(
+      join(cwd, file),
+      `import { Module } from '@nestjs/common'\nimport { ConfigModule } from '@nestjs/config'\n\n@Module({\n  imports: [ConfigModule.forRoot({ isGlobal: true }), TodosModule],\n})\nexport class AppModule {}\n`,
+    )
+    expect(wireNestModule(cwd, file, './anodb/anodb.module.js')).toBe(true)
+    const src = readFileSync(join(cwd, file), 'utf8')
+    expect(src).toContain("import { ConfigModule } from '@nestjs/config'\nimport { AnodbModule } from './anodb/anodb.module.js'\n")
+    expect(src).toContain('imports: [AnodbModule, ConfigModule.forRoot({ isGlobal: true }), TodosModule]')
+    expect(wireNestModule(cwd, file, './anodb/anodb.module.js')).toBe(false) // already there
+    writeFileSync(join(cwd, file), `import { Module } from '@nestjs/common'\n\n@Module({\n  controllers: [],\n})\nexport class AppModule {}\n`)
+    expect(wireNestModule(cwd, file, './anodb/anodb.module')).toBe(true)
+    expect(readFileSync(join(cwd, file), 'utf8')).toContain('@Module({\n  imports: [AnodbModule],\n  controllers: [],')
+  })
+
+  it('uses .js in imports only where TypeScript needs it', () => {
+    const cwd = tmp()
+    expect(needsJsExtension(cwd, false)).toBe(true)
+    writeFileSync(join(cwd, 'tsconfig.json'), '{ "compilerOptions": { "module": "commonjs" } }')
+    expect(needsJsExtension(cwd, true)).toBe(false)
+    writeFileSync(join(cwd, 'tsconfig.json'), '{\n  // ESM\n  "compilerOptions": { "module": "NodeNext", "moduleResolution": "nodenext" }\n}')
+    expect(needsJsExtension(cwd, true)).toBe(true)
+  })
+
+  it.skipIf(!pgUp)('answering the questions moves the app: database, keys, schema, module, Prisma and data', async () => {
+    const { default: pg } = await import('pg')
+    const oldUrl = await freshPgDatabase()
+    const old = new pg.Pool({ connectionString: oldUrl })
+    await old.query(`CREATE TYPE "Priority" AS ENUM ('LOW', 'HIGH');
+      CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL);
+      CREATE TABLE todos (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), title varchar(200) NOT NULL, done boolean NOT NULL DEFAULT false,
+        priority "Priority" NOT NULL DEFAULT 'LOW', due_at timestamptz, tags text[] NOT NULL DEFAULT '{}', "ownerId" uuid REFERENCES users(id),
+        "createdAt" timestamptz NOT NULL DEFAULT now(), "updatedAt" timestamptz NOT NULL DEFAULT now());`)
+    const { rows: users } = await old.query(`INSERT INTO users (name) VALUES ('sho') RETURNING id`)
+    await old.query(`INSERT INTO todos (title, done, priority, due_at, tags, "ownerId") VALUES ('milk', false, 'HIGH', '2026-12-01T09:00:00Z', '{shop,food}', $1), ('eggs', true, 'LOW', NULL, '{}', NULL)`, [users[0].id])
+    await old.end()
+    const newUrl = siblingDatabaseUrl(oldUrl)
+    onCleanup(async () => {
+      const admin = new pg.Client({ connectionString: TEST_PG_URL })
+      await admin.connect()
+      await admin.query(`DROP DATABASE IF EXISTS "${new URL(newUrl).pathname.slice(1)}" WITH (FORCE)`)
+      await admin.end()
+    })
+
+    const cwd = tmp()
+    mkdirSync(join(cwd, 'prisma'))
+    mkdirSync(join(cwd, 'src'))
+    writeFileSync(
+      join(cwd, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'nest-api',
+          type: 'module',
+          scripts: { start: 'prisma migrate deploy && node dist/main.js', 'migrate:dev': 'prisma migrate dev', build: 'nest build' },
+          dependencies: { '@nestjs/core': '11', '@nestjs/common': '11', '@prisma/client': '7' },
+          devDependencies: { prisma: '7' },
+        },
+        null,
+        2,
+      ),
+    )
+    writeFileSync(join(cwd, 'tsconfig.json'), '{ "compilerOptions": { "module": "nodenext", "moduleResolution": "nodenext" } }')
+    writeFileSync(join(cwd, 'prisma.config.ts'), "export default defineConfig({ schema: 'prisma/schema.prisma' })\n")
+    writeFileSync(join(cwd, 'prisma/schema.prisma'), PRISMA_SCHEMA)
+    writeFileSync(join(cwd, 'src/app.module.ts'), `import { Module } from '@nestjs/common'\n\n@Module({\n  imports: [TodosModule],\n})\nexport class AppModule {}\n`)
+    writeFileSync(join(cwd, '.env'), `PORT=3000\nDATABASE_URL=${oldUrl}\n`)
+
+    const prismaRuns: string[][] = []
+    // lang=en, env: default (node), db: default (postgres), URL: default (sibling), move Prisma models? yes,
+    // copy data? yes, appId: default, key: new, device: default, relays: default, check: no, install: no, wire AppModule: yes
+    const s = scripted([1, null, null, '', true, true, '', 0, '', 0, false, false, true])
+    const res = await runInit({}, { cwd, prompter: s.p, env: {}, runPrisma: async (args) => void prismaRuns.push(args) })
+
+    expect(res).toMatchObject({ env: 'node', db: 'postgres', createdDatabase: true, prismaModels: ['User', 'Todo'], imported: { users: 1, todos: 2 } })
+    expect(res.wired).toBe('src/app.module.ts')
+    expect(prismaRuns).toEqual([['generate']])
+    expect(s.questions[4]).toMatch(/^Move the Prisma models \(User, Todo\) onto anoDB\?/)
+    expect(s.questions[5]).toMatch(/^Copy the data from the current database \(postgres:\/\/app:\*\*\*@/)
+
+    const env = Object.fromEntries(
+      readFileSync(join(cwd, '.env'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+    )
+    expect(env.DATABASE_URL).toBe(newUrl)
+    expect(env.ANODB_DATABASE_URL).toBe(newUrl)
+    expect(env.ANODB_PREVIOUS_DATABASE_URL).toBe(oldUrl)
+    expect(readFileSync(join(cwd, 'src/anodb/schema.ts'), 'utf8')).toContain(
+      "  users: { name: 'text' },\n  todos: { title: 'text', done: 'boolean', priority: 'text', due_at: 'text', tags: 'json', ownerId: 'text' },",
+    )
+    const mod = readFileSync(join(cwd, 'src/anodb/anodb.module.ts'), 'utf8')
+    expect(mod).toContain("import { schema } from './schema.js'")
+    expect(mod).toContain('pgDriver(new pg.Pool({ connectionString: process.env.ANODB_DATABASE_URL }))')
+    expect(existsSync(join(cwd, 'src/anodb/db.ts'))).toBe(false)
+    expect(readFileSync(join(cwd, 'src/app.module.ts'), 'utf8')).toContain("import { AnodbModule } from './anodb/anodb.module.js'")
+    expect(readFileSync(join(cwd, 'prisma/schema.prisma'), 'utf8')).toContain('@@id([space, id])')
+    expect(JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts).toEqual({ start: 'node dist/main.js', build: 'nest build' })
+    const log = s.log.join('\n')
+    expect(log).toContain(`Created database ${new URL(newUrl).pathname.slice(1)}`)
+    expect(log).toContain('findFirst')
+    expect(log).toContain('Fields not moved to anoDB (relations etc.): User.todos, Todo.owner')
+
+    // the copied rows are anoDB's: committed (createdAt, createdBy) and readable with the keys init wrote
+    const check = new pg.Pool({ connectionString: newUrl })
+    onCleanup(() => check.end())
+    const { rows } = await check.query(`SELECT id, title, done, priority, due_at, tags, "ownerId", "createdAt", "createdBy" FROM todos ORDER BY title`)
+    expect(rows.map((r) => [r.title, r.done, r.priority, r.due_at, r.tags, r.ownerId])).toEqual([
+      ['eggs', true, 'LOW', null, [], null],
+      ['milk', false, 'HIGH', '2026-12-01T09:00:00.000Z', ['shop', 'food'], users[0].id],
+    ])
+    // committed by anoDB; rows that keep a foreign id (not <pubkey>-…) have no owner, so no createdBy
+    expect(rows.every((r) => Number(r.createdAt) > 0 && r.createdBy === null)).toBe(true)
+    expect(rows.every((r) => /^[0-9a-f-]{36}$/.test(r.id))).toBe(true) // the old uuids are kept as ids
+    expect((await check.query('SELECT count(*)::int AS n FROM anodb_ext')).rows[0].n).toBe(0)
+    const db = await createAnoDB({
+      appId: env.ANODB_APP_ID!,
+      schema: defineSchema(anodbTables(parsePrismaSchema(PRISMA_SCHEMA).models)),
+      driver: pgDriver(await pgPool(newUrl), { close: false }),
+      keyStore: envKeyStore(env),
+      relays: [],
+    })
+    onCleanup(() => db.close())
+    expect((await db.selectFrom('users').select('name').execute()).map((r) => r.name)).toEqual(['sho'])
   })
 })
