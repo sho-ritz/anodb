@@ -14,6 +14,7 @@ import { localSigner } from '../signer.js'
 import type { ColumnType } from '../types.js'
 import { type Lang, type Messages, detectLang, messages } from './i18n.js'
 import { findAppModule, nestModuleTemplate, wireNestModule } from './nest.js'
+import { selectWithKeys } from './select.js'
 import {
   type PrismaSchema,
   anodbTables,
@@ -1013,26 +1014,54 @@ function installPackages(pm: string, pkgs: string[], cwd: string): Promise<void>
 }
 
 export function terminalPrompter(): Prompter {
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  const close = () => rl.close()
-  process.once('exit', close)
+  const interactive = process.stdin.isTTY === true && typeof process.stdin.setRawMode === 'function'
+  // In a terminal, one readline interface per question: a live interface would also take the
+  // arrow keys of `select` (history navigation) and redraw its own line. Piped input keeps one
+  // interface, which buffers the lines that arrive ahead of their question.
+  let shared: ReturnType<typeof createInterface> | undefined
+  const question = async (q: string): Promise<string> => {
+    if (!interactive) {
+      if (!shared) {
+        const rl = createInterface({ input: process.stdin, output: process.stdout })
+        process.once('exit', () => rl.close())
+        shared = rl
+      }
+      return shared.question(q)
+    }
+    const rl = createInterface({ input: process.stdin, output: process.stdout })
+    try {
+      return await rl.question(q)
+    } finally {
+      rl.close()
+    }
+  }
   return {
-    async select(question, choices, defaultIndex) {
-      console.log(`\n? ${question}`)
+    async select(q, choices, defaultIndex) {
+      if (interactive) {
+        try {
+          const i = await selectWithKeys(process.stdin, process.stdout, q, choices.map((c) => c.label), defaultIndex)
+          return choices[i]!.value
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') process.exit(130)
+          throw e
+        }
+      }
+      // Not a terminal (piped input, CI): numbered choices.
+      console.log(`\n? ${q}`)
       choices.forEach((c, i) => console.log(`  ${i === defaultIndex ? '❯' : ' '} ${i + 1}. ${c.label}`))
       for (;;) {
-        const a = (await rl.question(`  [${defaultIndex + 1}] `)).trim()
+        const a = (await question(`  [${defaultIndex + 1}] `)).trim()
         if (a === '') return choices[defaultIndex]!.value
         const n = Number(a)
         if (Number.isInteger(n) && n >= 1 && n <= choices.length) return choices[n - 1]!.value
       }
     },
-    async input(question, defaultValue) {
-      const a = (await rl.question(`\n? ${question}${defaultValue ? ` (${defaultValue})` : ''}: `)).trim()
+    async input(q, defaultValue) {
+      const a = (await question(`\n? ${q}${defaultValue ? ` (${defaultValue})` : ''}: `)).trim()
       return a || defaultValue
     },
-    async confirm(question, defaultValue) {
-      const a = (await rl.question(`\n? ${question} ${defaultValue ? '[Y/n]' : '[y/N]'} `)).trim().toLowerCase()
+    async confirm(q, defaultValue) {
+      const a = (await question(`\n? ${q} ${defaultValue ? '[Y/n]' : '[y/N]'} `)).trim().toLowerCase()
       return a === '' ? defaultValue : a.startsWith('y')
     },
     log: (line) => console.log(line),
