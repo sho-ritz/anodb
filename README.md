@@ -181,6 +181,37 @@ in that database.
 - **Name conflicts.** anoDB refuses to start when a table with a schema table's name already exists
   and anoDB did not create it. Use another database, or rename one of the tables.
 
+#### Moving a NestJS / Prisma app
+
+Run `npx @anodb/cli init` in the project and accept the defaults. When it finds a
+`DATABASE_URL` and a Prisma schema, it moves the app onto anoDB while Prisma stays the query
+layer. Each step asks first (`--no-prisma`, `--no-import` and `--no-wire` turn them off).
+
+- **Database.** A database of its own next to the current one (`app` → `app_anodb`), created if
+  missing. `prisma migrate` would see anoDB's tables as drift, so they never share one.
+- **Schema.** `src/anodb/schema.ts` is generated from the Prisma models.
+  - Enums, `DateTime` and `Decimal` become text or real.
+  - Lists become json.
+  - Relation fields are left out. Their key fields, such as `ownerId`, stay as ordinary columns.
+- **Prisma.** Each model in `schema.prisma` is rewritten to the table anoDB creates.
+  - The primary key becomes `(space, id)`.
+  - Every column becomes nullable.
+  - The times anoDB keeps become `BigInt` epoch milliseconds.
+  - `DATABASE_URL` now points at anoDB's database. The old URL is kept as
+    `ANODB_PREVIOUS_DATABASE_URL`.
+  - `prisma migrate` is removed from the package.json scripts, and Prisma Client is regenerated.
+- **Data.** The rows are copied and keep their ids. anoDB commits them before init exits.
+- **NestJS.** `src/anodb/anodb.module.ts` is a global module that opens anoDB at startup. It is
+  added to `AppModule`, and its `ANODB` provider is the Kysely API. Relative imports get `.js`
+  under `nodenext`. The package also loads from CommonJS via `require(esm)` (Node ≥ 22.12).
+
+What is left is the code that relies on the old table shape. TypeScript points most of it out:
+
+- `findUnique({ where: { id } })` becomes `findFirst`.
+- `BigInt` values need converting before JSON. For example, set
+  `BigInt.prototype.toJSON = function () { return Number(this) }` once.
+- Ids are strings, so drop `ParseUUIDPipe`.
+
 ### Keys (most secure defaults)
 
 | Environment | Default key store |

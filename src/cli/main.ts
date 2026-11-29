@@ -24,7 +24,9 @@ Options:
   --relays <url,url>
   --check / --no-check         relay connectivity check
   --install / --no-install     install packages
-  --wire / --no-wire           wrap the app in <DBProvider> (React)
+  --wire / --no-wire           wrap the app in <DBProvider> (React) / add AnodbModule (NestJS)
+  --prisma / --no-prisma       PostgreSQL: move the Prisma models onto anoDB
+  --import / --no-import       PostgreSQL + Prisma: copy the existing rows
   --yes                        accept defaults, no prompts
   --force                      overwrite generated files
 
@@ -95,6 +97,10 @@ function parse(argv: string[]): { cmd: string | undefined; flags: InitFlags } {
       case '--no-install': flags.install = false; break
       case '--wire': flags.wire = true; break
       case '--no-wire': flags.wire = false; break
+      case '--prisma': flags.prisma = true; break
+      case '--no-prisma': flags.prisma = false; break
+      case '--import': flags.importData = true; break
+      case '--no-import': flags.importData = false; break
       case '--yes': case '-y': flags.yes = true; break
       case '--force': flags.force = true; break
       default: throw new Error(`unknown option ${a}`)
