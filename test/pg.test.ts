@@ -3,6 +3,7 @@
 // databases). Skipped when no server answers.
 import pg from 'pg'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { takeExternal } from '../src/capture.js'
 import { type AnoDBError, createAnoDB, defineSchema, owned, pgDriver, sql } from '../src/index.js'
 import { memoryKeyStore } from '../src/keystore/memory.js'
 import { until } from './helpers/mock-relay.js'
@@ -201,6 +202,47 @@ describe.skipIf(!up)('pg driver: writes from other connections (Prisma, TypeORM,
     const rows = await db.selectFrom('todo').select(['title', 'priority']).orderBy('title').execute()
     expect(rows.map((r) => r.title)).toEqual(['ano0', 'ano1', 'ano2', 'ano3', 'ano4', 'ext0', 'ext1', 'ext2', 'ext3', 'ext4'])
     expect(rows.filter((r) => r.title?.startsWith('ext')).map((r) => r.priority)).toEqual([0, 1, 2, 3, 4])
+  })
+
+  it('never drops queued writes of a transaction that commits while a batch is being taken', async () => {
+    // Queue numbers are handed out at insert time, but transactions commit in any order: a batch
+    // can see a higher number while a lower one is still uncommitted. Taking the batch must not
+    // remove that lower one when it commits in between (it is taken by the next batch).
+    const { db, other } = await pgdb()
+    await db.close() // nothing takes the queue but the test; triggers keep queueing
+    const a = await other.connect()
+    const reader = await other.connect()
+    try {
+      await a.query('BEGIN')
+      await a.query(`INSERT INTO todo (title) VALUES ('A')`) // lower queue numbers, not committed yet
+      await outside(other, `INSERT INTO todo (title) VALUES ('B')`) // higher numbers, committed
+      let committed = false
+      const q = async (text: string, params: unknown[] = []) => {
+        let i = 0
+        return (await reader.query(text.replace(/\?/g, () => `$${++i}`), params)).rows
+      }
+      // A store whose statements run on `reader`; A commits between the batch's SELECT and DELETE.
+      const store = {
+        all: q,
+        run: async (text: string, params?: unknown[]) => {
+          if (!committed) {
+            committed = true
+            await a.query('COMMIT')
+          }
+          await q(text, params)
+        },
+      } as unknown as Parameters<typeof takeExternal>[0]
+      await reader.query('BEGIN')
+      const taken = await takeExternal(store)
+      await reader.query('COMMIT')
+      expect(new Set(taken.map((c) => c.value))).toContain('B')
+      expect(taken.map((c) => c.value)).not.toContain('A')
+      const left = await outside(other, `SELECT val FROM anodb_ext WHERE col = 'title'`)
+      expect(left.map((r) => r.val)).toEqual(['A']) // still queued for the next batch
+    } finally {
+      a.release()
+      reader.release()
+    }
   })
 })
 

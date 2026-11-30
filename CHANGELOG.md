@@ -1,7 +1,12 @@
 # Changelog
 
-## 0.13.2 — anoDB banner in `init`
+## 0.13.2 — lost outside writes fixed; anoDB banner in `init`
 
+- **Fixed (PGlite / PostgreSQL): writes from other connections could be lost.** When several
+  outside transactions (Prisma, psql…) committed out of order, taking a batch of queued writes
+  could also remove queued writes it had not read. Their row was then removed when a later update
+  of it arrived alone. Batches now remove exactly the queued writes they read. Affects 0.13.0 and
+  0.13.1: upgrade if other tools write to anoDB's tables.
 - `npx @anodb/cli init` and `--help` open with an anoDB banner in the logo's cyan → purple
   gradient (truecolor, 256 or 16 colours as the terminal supports; a one-line logo in narrow
   terminals). It is shown only in a terminal and follows `NO_COLOR` / `FORCE_COLOR`.
