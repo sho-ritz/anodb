@@ -74,10 +74,15 @@ function base64(bytes: Uint8Array): string {
   return btoa(s)
 }
 
+/**
+ * Origin plus path, without a trailing slash. The path is kept for servers whose upload URL has
+ * one (`anodb relay deploy --blobs`: `https://…/u/<token>`); their files are also served at the
+ * origin, so older versions, which keep only the origin, can still download them.
+ */
 export function normalizeServer(url: string): string {
   const u = new URL(url)
   if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error(`anoDB: blob server must be http(s): ${url}`)
-  return u.origin
+  return u.origin + u.pathname.replace(/\/+$/, '')
 }
 
 async function toBytes(data: Uint8Array | ArrayBuffer | Blob | string): Promise<Uint8Array> {

@@ -8,7 +8,8 @@ const HELP = `anodb — Absolutely No DB
 Usage:
   npx @anodb/cli init [options]     set up anoDB in this project (interactive)
   npx anodb assets             copy the sql.js files into <public>/anodb (browser apps)
-  npx anodb relay deploy       host your own relay on Cloudflare (Workers + Durable Objects)
+  npx anodb relay deploy       host your own relay on Cloudflare (Workers + Durable Objects);
+                               with --blobs, file storage on R2 too
   npx anodb relay dev          run that relay locally (ws://localhost:8787)
 
 Options:
@@ -37,6 +38,8 @@ Relay options:
   --dir <path>                 where wrangler.toml / relay.json live (default .anodb/relay)
   --dry-run                    build the Worker without deploying
   --port <n>                   port for relay dev
+  --blobs / --no-blobs         also serve encrypted files (Blossom) from an R2 bucket
+                               (needs R2 enabled on the account; remembered)
 `
 
 function parseRelay(argv: string[]): RelayFlags {
@@ -60,6 +63,8 @@ function parseRelay(argv: string[]): RelayFlags {
       case '--dir': flags.dir = val(); break
       case '--dry-run': flags.dryRun = true; break
       case '--port': flags.port = Number(val()); break
+      case '--blobs': flags.blobs = true; break
+      case '--no-blobs': flags.blobs = false; break
       default: throw new Error(`unknown option ${a}`)
     }
   }

@@ -1,9 +1,13 @@
+import { BLOSSOM_CORS, DEFAULT_MAX_BLOB_BYTES, type R2BucketLike, handleBlossom } from './blossom.js'
 import { RelayCore, type RelayConn, type RelayOptions, type RelaySql } from './core.js'
 
 /**
  * Cloudflare Worker entry for a self-hosted anoDB relay (`npx @anodb/cli relay deploy`).
  * All connections go to one SQLite-backed Durable Object, which keeps the events and uses the
  * WebSocket Hibernation API so idle connections cost nothing.
+ *
+ * With an R2 bucket bound as `BLOBS` (`relay deploy --blobs`) the same Worker is also a Blossom
+ * server for encrypted files (`blossom.ts`).
  *
  * Minimal local types keep this file free of a dependency on @cloudflare/workers-types.
  */
@@ -31,6 +35,12 @@ interface Env {
   RELAY_KINDS?: string
   RELAY_NAME?: string
   RELAY_DESCRIPTION?: string
+  /** R2 bucket for Blossom files (optional). */
+  BLOBS?: R2BucketLike
+  /** Secret path for uploads and deletes, e.g. `/u/<token>`. */
+  BLOSSOM_UPLOAD_PATH?: string
+  /** Largest upload in bytes (default 100 MB). */
+  BLOSSOM_MAX_BYTES?: string
 }
 declare const WebSocketPair: { new (): { 0: CfWebSocket; 1: CfWebSocket } }
 
@@ -48,7 +58,15 @@ export function optionsFromEnv(env: Partial<Env>): RelayOptions {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method === 'OPTIONS') return new Response(null, { headers: CORS })
+    if (request.method === 'OPTIONS') return new Response(null, { headers: env.BLOBS ? BLOSSOM_CORS : CORS })
+    if (env.BLOBS) {
+      const max = Number(env.BLOSSOM_MAX_BYTES)
+      const res = await handleBlossom(request, env.BLOBS, {
+        uploadPath: env.BLOSSOM_UPLOAD_PATH ?? '',
+        maxBytes: Number.isSafeInteger(max) && max > 0 ? max : DEFAULT_MAX_BLOB_BYTES,
+      })
+      if (res) return res
+    }
     return env.RELAY.get(env.RELAY.idFromName('main')).fetch(request)
   },
 }

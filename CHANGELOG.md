@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **`npx anodb relay deploy --blobs`: your own file storage on Cloudflare R2.** The relay Worker
+  also becomes a Blossom server (BUD-01/02/11) for `db.blobs`, on an R2 bucket of your account.
+  Most public Blossom servers reject ciphertext, so this gives anoDB's encrypted files a home you
+  control.
+  - Files are read publicly at the Worker's origin. Uploads and deletes go to a secret upload URL
+    (`https://…/u/<token>`, printed for `blobServers`) and need a BUD-11 authorization; only the
+    uploader can delete.
+  - Uploads stream to R2, which verifies the sha256. The limit is 100 MB per file.
+  - The bucket is created on the first run; R2 has to be enabled on the account. The setting and
+    the URL are remembered, and `--no-blobs` removes the binding while keeping the bucket.
+- `blobServers` entries keep their path (`https://host/u/<token>`). Previously only the origin
+  was used. Files stored through such a URL are also served at the origin, so older versions can
+  still download them.
+
 ## 0.13.2 — lost outside writes fixed; anoDB banner in `init`
 
 - **Fixed (PGlite / PostgreSQL): writes from other connections could be lost.** When several
