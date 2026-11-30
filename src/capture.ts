@@ -131,11 +131,24 @@ export async function readCaptured(s: Store): Promise<CapturedCell[]> {
   return (await s.all<CapRow>(`SELECT op, space, tbl, row_id, col, val FROM ${capTable(s)} ORDER BY n`)).map(toCell)
 }
 
-/** Take queued writes made outside anoDB (Postgres). Run inside a transaction. */
+/**
+ * Take queued writes made outside anoDB (Postgres). Run inside a transaction.
+ *
+ * Deletes exactly the rows it read, never a range: queue numbers are handed out at insert time
+ * but transactions commit in any order, so a lower number can still be uncommitted when this
+ * reads, and commit before the DELETE runs. A range would drop it unprocessed; this way the next
+ * batch takes it.
+ */
 export async function takeExternal(s: Store, limit = 2000): Promise<CapturedCell[]> {
-  const rows = await s.all<CapRow & { n: number }>(`SELECT n, op, space, tbl, row_id, col, val FROM anodb_ext ORDER BY n LIMIT ${limit}`)
+  const rows = await s.all<CapRow & { n: number | string }>(`SELECT n, op, space, tbl, row_id, col, val FROM anodb_ext ORDER BY n LIMIT ${limit}`)
   if (rows.length === 0) return []
-  await s.run('DELETE FROM anodb_ext WHERE n <= ?', [Number(rows[rows.length - 1]!.n)])
+  // BIGSERIAL values from the database (number or numeric string), checked before inlining.
+  const ns = rows.map((r) => {
+    const n = String(r.n)
+    if (!/^\d+$/.test(n)) throw new Error(`anoDB: unexpected queue number ${n}`)
+    return n
+  })
+  await s.run(`DELETE FROM anodb_ext WHERE n IN (${ns.join(', ')})`)
   return rows.map(toCell)
 }
 
