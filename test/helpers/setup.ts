@@ -40,6 +40,14 @@ export async function freshPgDatabase(): Promise<string> {
     const c = new pg.Client({ connectionString: TEST_PG_URL })
     await c.connect()
     try {
+      // pool.end() resolves before its connections have closed. Let them finish first: FORCE
+      // would terminate them mid-close, and the client, already out of its pool, has nobody to
+      // take that error (an unhandled 57P01). A connection still open after this was leaked.
+      for (let i = 0; i < 100; i++) {
+        const { rows } = await c.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1', [name])
+        if (rows[0].n === 0) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
       await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
     } finally {
       await c.end()
