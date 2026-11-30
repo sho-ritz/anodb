@@ -428,6 +428,10 @@ npx anodb relay deploy          # or: npx @anodb/cli relay deploy
 # ✔ Your relay is live: wss://anodb-relay.<your-account>.workers.dev
 ```
 
+`npx @anodb/cli init` offers the same as a choice for relays ("Host my own relay on Cloudflare",
+or `--relays cloudflare`) and writes the URL into the generated code, together with relays picked
+per space as a backup.
+
 The first run opens Wrangler's browser login. The Worker name is saved in
 `.anodb/relay/relay.json`, so running the command again updates the same Worker, and the events
 it already stores are kept. Set `CLOUDFLARE_API_TOKEN` to deploy from CI.

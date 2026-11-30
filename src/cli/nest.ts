@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { type NetOptions, netLines } from './net.js'
 
 /** NestJS: anoDB as a global module (`ANODB` provider), opened at startup and closed on shutdown. */
 
 export type NodeDriver = 'sqlite' | 'pglite' | 'postgres'
 
-export function nestModuleTemplate(driver: NodeDriver, appId: string, relays: string[] | null, ext: string): string {
+export function nestModuleTemplate(driver: NodeDriver, appId: string, relays: string[] | NetOptions | null, ext: string): string {
   const imports =
     driver === 'postgres'
       ? `import { createAnoDB, pgDriver } from '@anodb/core'\nimport pg from 'pg'`
@@ -18,7 +19,7 @@ export function nestModuleTemplate(driver: NodeDriver, appId: string, relays: st
       : driver === 'pglite'
         ? "pgliteDriver(await PGlite.create(process.env.ANODB_PGLITE_DIR ?? 'anodb-pgdata'))"
         : "nodeSqlite(process.env.ANODB_FILE ?? 'anodb.sqlite')"
-  const relayLine = relays ? `\n        relays: ${JSON.stringify(relays)},` : ''
+  const relayLine = netLines(relays, '          ')
   return `import { Global, Inject, Module, type OnApplicationShutdown } from '@nestjs/common'
 ${imports}
 import { schema } from './schema${ext}'

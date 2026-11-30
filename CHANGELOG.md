@@ -12,6 +12,13 @@
   - Uploads stream to R2, which verifies the sha256. The limit is 100 MB per file.
   - The bucket is created on the first run; R2 has to be enabled on the account. The setting and
     the URL are remembered, and `--no-blobs` removes the binding while keeping the bucket.
+- **`npx @anodb/cli init` can host your relay.** The relay question has a new choice, "Host my own
+  relay on Cloudflare", which runs `anodb relay deploy` (browser login on the first run) and can
+  add file storage on R2. The generated code uses your relay plus relays picked per space as a
+  backup (`relays: [yours], autoRelays: true`), and `blobServers` when R2 was added.
+  - If the deploy fails, init continues with automatically picked relays and says how to deploy
+    later.
+  - Flags: `--relays cloudflare`, `--blobs`.
 - `blobServers` entries keep their path (`https://host/u/<token>`). Previously only the origin
   was used. Files stored through such a URL are also served at the origin, so older versions can
   still download them.

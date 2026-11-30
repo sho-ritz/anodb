@@ -23,7 +23,8 @@ Options:
   --keys stored|recovery|signer   end-user key handling (non-Node)
   --identity <nsec|hex>        import an identity key (Node)
   --device-name <name>
-  --relays <url,url>
+  --relays <url,url>           relay URLs; "cloudflare" deploys your own relay (anodb relay deploy)
+  --blobs / --no-blobs         with --relays cloudflare (init) or relay deploy: file storage on R2
   --check / --no-check         relay connectivity check
   --install / --no-install     install packages
   --wire / --no-wire           wrap the app in <DBProvider> (React) / add AnodbModule (NestJS)
@@ -38,8 +39,7 @@ Relay options:
   --dir <path>                 where wrangler.toml / relay.json live (default .anodb/relay)
   --dry-run                    build the Worker without deploying
   --port <n>                   port for relay dev
-  --blobs / --no-blobs         also serve encrypted files (Blossom) from an R2 bucket
-                               (needs R2 enabled on the account; remembered)
+  (relay deploy --blobs needs R2 enabled on the account; the setting is remembered)
 `
 
 function parseRelay(argv: string[]): RelayFlags {
@@ -97,6 +97,8 @@ function parse(argv: string[]): { cmd: string | undefined; flags: InitFlags } {
       case '--identity': flags.identity = val(); break
       case '--device-name': flags.deviceName = val(); break
       case '--relays': flags.relays = val().split(',').map((s) => s.trim()).filter(Boolean); break
+      case '--blobs': flags.blobs = true; break
+      case '--no-blobs': flags.blobs = false; break
       case '--check': flags.check = true; break
       case '--no-check': flags.check = false; break
       case '--install': flags.install = true; break

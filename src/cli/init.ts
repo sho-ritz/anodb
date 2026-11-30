@@ -14,6 +14,8 @@ import { localSigner } from '../signer.js'
 import type { ColumnType } from '../types.js'
 import { type Lang, type Messages, detectLang, messages } from './i18n.js'
 import { findAppModule, nestModuleTemplate, wireNestModule } from './nest.js'
+import { type NetOptions, netLines } from './net.js'
+import { type RelayState, runRelay } from './relay.js'
 import { selectWithKeys } from './select.js'
 import {
   type PrismaSchema,
@@ -60,7 +62,10 @@ export interface InitFlags {
   keys?: KeyMode
   identity?: string
   deviceName?: string
+  /** Relay URLs, or `['cloudflare']` to deploy your own relay (`anodb relay deploy`). */
   relays?: string[]
+  /** With a Cloudflare relay: file storage on R2 too (`relay deploy --blobs`). */
+  blobs?: boolean
   check?: boolean
   install?: boolean
   /** Wrap the app in <DBProvider> automatically (React), or add AnodbModule to AppModule (NestJS). */
@@ -85,6 +90,8 @@ export interface InitDeps {
   env?: Record<string, string | undefined>
   /** Run the project's Prisma CLI (`prisma generate`); default spawns `npx prisma`. */
   runPrisma?: (args: string[], cwd: string) => Promise<void>
+  /** Deploy your own relay; default runs `anodb relay deploy` (wrangler) in the project. */
+  deployRelay?: (opts: { blobs: boolean; lang: Lang; cwd: string }) => Promise<RelayState | null>
 }
 
 export interface InitResult {
@@ -459,11 +466,41 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
 
   // ⑤ relays
   let relays: string[] | null = null
-  if (flags.relays) relays = flags.relays.map(normalizeRelayUrl)
+  const net: NetOptions = { relays: null }
+  type RelayMode = 'auto' | 'custom' | 'cloudflare'
+  let relayMode: RelayMode = 'auto'
+  if (flags.relays?.length === 1 && flags.relays[0] === 'cloudflare') relayMode = 'cloudflare'
+  else if (flags.relays) relays = flags.relays.map(normalizeRelayUrl)
   else if (!auto) {
-    const custom = await p.select(m.relays, [{ label: m.relaysDefault, value: false }, { label: m.relaysCustom, value: true }], 0)
-    if (custom) relays = (await p.input(m.relaysPrompt, DEFAULT_RELAYS.join(','))).split(',').map((s) => normalizeRelayUrl(s.trim())).filter(Boolean)
+    relayMode = await p.select<RelayMode>(
+      m.relays,
+      [
+        { label: m.relaysDefault, value: 'auto' },
+        { label: m.relaysCloudflare, value: 'cloudflare' },
+        { label: m.relaysCustom, value: 'custom' },
+      ],
+      0,
+    )
+    if (relayMode === 'custom') relays = (await p.input(m.relaysPrompt, DEFAULT_RELAYS.join(','))).split(',').map((s) => normalizeRelayUrl(s.trim())).filter(Boolean)
   }
+  if (relayMode === 'cloudflare') {
+    // R2 asks for a payment method, so file storage is opt-in.
+    const blobs = await ask(flags.blobs, () => p.confirm(m.relaysBlobs, false), false)
+    p.log(m.relaysDeploying)
+    const deploy = deps.deployRelay ?? ((o) => runRelay('deploy', { lang: o.lang, blobs: o.blobs }, { cwd: o.cwd }))
+    let state: RelayState | null = null
+    try {
+      state = await deploy({ blobs, lang, cwd: deps.cwd })
+    } catch (e) {
+      p.log(m.relaysDeployFailed((e as Error).message))
+    }
+    if (state?.url) {
+      relays = [state.url]
+      net.autoRelays = true
+      if (state.blobUrl) net.blobServers = [state.blobUrl]
+    } else if (state) p.log(m.relaysDeployFailed(m.relaysNoUrl))
+  }
+  net.relays = relays
   const doCheck = await ask(flags.check, () => p.confirm(m.check, true), false)
   if (doCheck) {
     p.log(m.checking)
@@ -494,8 +531,8 @@ export async function runInit(flags: InitFlags, deps: InitDeps): Promise<InitRes
   // NestJS: a global module instead of db.ts
   const appModule = env === 'node' && hasDep(deps.cwd, '@nestjs/core') ? findAppModule(deps.cwd) : null
   write(`${base}/schema.${ext}`, schemaTemplate(tables))
-  if (appModule) write(`${base}/anodb.module.${ext}`, nestModuleTemplate(db, appId, relays, imp))
-  else write(`${base}/db.${ext}`, dbTemplate(env, appId, keyMode, relays, ts, db, imp))
+  if (appModule) write(`${base}/anodb.module.${ext}`, nestModuleTemplate(db, appId, net, imp))
+  else write(`${base}/db.${ext}`, dbTemplate(env, appId, keyMode, net, ts, db, imp))
   if (prisma) {
     const rewritten = rewritePrismaSchema(prisma)
     if (rewritten !== prisma.source) {
@@ -827,13 +864,13 @@ export function dbTemplate(
   env: Env,
   appId: string,
   keyMode: KeyMode,
-  relays: string[] | null,
+  relays: string[] | NetOptions | null,
   ts: boolean,
   db: Database = 'sqlite',
   importExt: string = ts ? '' : '.js',
 ): string {
-  const relayLine = relays ? `\n  relays: ${JSON.stringify(relays)},` : ''
-  const relayLineFn = relays ? `\n    relays: ${JSON.stringify(relays)},` : ''
+  const relayLine = netLines(relays, '  ')
+  const relayLineFn = netLines(relays, '    ')
   const schemaImport = `import { schema } from './schema${importExt}'`
   const id = JSON.stringify(appId)
   const optsType = ts ? ': { onRecoveryKey?: (key: string) => void }' : ''

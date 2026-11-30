@@ -50,6 +50,47 @@ function scripted(answers: unknown[]) {
 }
 
 describe('anodb init', () => {
+  it('can deploy your own Cloudflare relay (and R2 file storage) and writes it into db.ts', async () => {
+    const cwd = tmp()
+    writeFileSync(join(cwd, 'package.json'), JSON.stringify({ name: 'my-bot' }))
+    writeFileSync(join(cwd, 'tsconfig.json'), '{}')
+    const deploys: Array<{ blobs: boolean; cwd: string }> = []
+    const deployRelay = async (o: { blobs: boolean; cwd: string }) => {
+      deploys.push({ blobs: o.blobs, cwd: o.cwd })
+      return { name: 'anodb-relay', url: 'wss://anodb-relay.alice.workers.dev', blobs: { bucket: 'anodb-relay-blobs', uploadPath: '/u/abc' }, blobUrl: 'https://anodb-relay.alice.workers.dev/u/abc' }
+    }
+    // lang=en, env=node(4), db=SQLite(0), appId, new identity(0), device name, relays=Cloudflare(1), files on R2: yes, no check, no install
+    const s = scripted([1, 4, 0, 'my-bot', 0, 'bot-1', 1, true, false, false])
+    await runInit({}, { cwd, prompter: s.p, env: { LANG: 'en_US.UTF-8' }, deployRelay })
+    expect(deploys).toEqual([{ blobs: true, cwd }])
+    const dbTs = readFileSync(join(cwd, 'src/anodb/db.ts'), 'utf8')
+    expect(dbTs).toContain('relays: ["wss://anodb-relay.alice.workers.dev"],\n  autoRelays: true,')
+    expect(dbTs).toContain('blobServers: ["https://anodb-relay.alice.workers.dev/u/abc"],')
+    expect(dbTs).toContain('driver: nodeSqlite(')
+
+    // Flags: --relays cloudflare (no prompt for files with --yes: off), deploy failing falls back to automatic relays.
+    const cwd2 = tmp()
+    writeFileSync(join(cwd2, 'package.json'), JSON.stringify({ name: 'bot2' }))
+    const s2 = scripted([])
+    let asked: boolean | null = null
+    await runInit(
+      { yes: true, lang: 'en', env: 'node', relays: ['cloudflare'], install: false },
+      {
+        cwd: cwd2,
+        prompter: s2.p,
+        deployRelay: async (o) => {
+          asked = o.blobs
+          throw new Error('wrangler failed (exit code 1)')
+        },
+      },
+    )
+    expect(asked).toBe(false)
+    expect(s2.log.join('\n')).toContain('Could not deploy the relay: wrangler failed (exit code 1)')
+    const db2 = readFileSync(join(cwd2, 'src/anodb/db.js'), 'utf8')
+    expect(db2).not.toContain('relays:')
+    expect(db2).not.toContain('blobServers')
+  })
+
   it('asks the language first and then speaks it (interactive, Node)', async () => {
     const cwd = tmp()
     writeFileSync(join(cwd, 'package.json'), JSON.stringify({ name: 'my-bot' }))
