@@ -1,6 +1,6 @@
 {
   "name": "@anodb/core",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Absolutely No DB — a decentralized, local-first database over Nostr. Zero servers to run. Zero servers to trust.",
   "type": "module",
   "license": "MIT",

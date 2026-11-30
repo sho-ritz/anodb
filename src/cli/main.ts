@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { banner, cliVersion, colorLevel } from './banner.js'
 import { type InitFlags, copySqlJsAssets, runInit } from './init.js'
 import { type RelayFlags, runRelay } from './relay.js'
 
@@ -122,9 +123,14 @@ try {
     console.log(`anodb: copied sql.js to ${out}/`)
     process.exit(0)
   }
+  const help = cmd === undefined || cmd === '--help' || cmd === '-h'
+  // The cyan → purple banner, only in a terminal (not when piped or captured).
+  if ((cmd === 'init' || help) && process.stdout.isTTY) {
+    process.stdout.write(banner({ level: colorLevel(process.env, true), columns: process.stdout.columns, version: cliVersion() }))
+  }
   if (cmd !== 'init') {
     console.log(HELP)
-    process.exit(cmd === undefined || cmd === '--help' || cmd === '-h' ? 0 : 1)
+    process.exit(help ? 0 : 1)
   }
   await runInit(flags, { cwd: process.cwd() })
   process.exit(0)
