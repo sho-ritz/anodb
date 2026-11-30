@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- `npx @anodb/cli init` and `--help` open with a rainbow anoDB banner (truecolor, 256 or 16
-  colours as the terminal supports; a one-line logo in narrow terminals). It is shown only in a
-  terminal and follows `NO_COLOR` / `FORCE_COLOR`.
+- `npx @anodb/cli init` and `--help` open with an anoDB banner in the logo's cyan → purple
+  gradient (truecolor, 256 or 16 colours as the terminal supports; a one-line logo in narrow
+  terminals). It is shown only in a terminal and follows `NO_COLOR` / `FORCE_COLOR`.
 
 ## 0.13.1 — arrow-key choices in `init`
 

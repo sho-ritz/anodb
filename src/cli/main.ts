@@ -124,7 +124,7 @@ try {
     process.exit(0)
   }
   const help = cmd === undefined || cmd === '--help' || cmd === '-h'
-  // The rainbow banner, only in a terminal (not when piped or captured).
+  // The cyan → purple banner, only in a terminal (not when piped or captured).
   if ((cmd === 'init' || help) && process.stdout.isTTY) {
     process.stdout.write(banner({ level: colorLevel(process.env, true), columns: process.stdout.columns, version: cliVersion() }))
   }

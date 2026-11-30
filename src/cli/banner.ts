@@ -87,27 +87,38 @@ function detect(env: NodeJS.ProcessEnv): ColorLevel {
 }
 
 /** HSL (h in degrees, s / l in 0..1) to RGB 0..255. */
-function hsl(h: number, s: number, l: number): [number, number, number] {
-  const k = (n: number) => (n + h / 30) % 12
-  const a = s * Math.min(l, 1 - l)
-  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))
-  return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)]
+type RGB = [number, number, number]
+
+// The logo's type gradient (assets/anodb-logo.svg): cyan → lavender → purple.
+const STOPS: RGB[] = [
+  [0x73, 0xf8, 0xe9],
+  [0xad, 0xad, 0xff],
+  [0xd2, 0x9a, 0xff],
+]
+
+/** The colour at `t` (0..1) along STOPS, interpolated in RGB. */
+function gradientAt(t: number): RGB {
+  const x = t * (STOPS.length - 1)
+  const i = Math.min(Math.floor(x), STOPS.length - 2)
+  const f = x - i
+  const [a, b] = [STOPS[i]!, STOPS[i + 1]!]
+  return [0, 1, 2].map((k) => Math.round(a[k]! + (b[k]! - a[k]!) * f)) as RGB
 }
 
-function to256([r, g, b]: [number, number, number]): number {
+function to256([r, g, b]: RGB): number {
   const c = (v: number) => Math.round((v / 255) * 5)
   return 16 + 36 * c(r) + 6 * c(g) + c(b)
 }
 
-const BASIC = [31, 33, 32, 36, 34, 35] // red, yellow, green, cyan, blue, magenta
+const BASIC = [96, 36, 94, 35, 95] // bright cyan, cyan, bright blue, magenta, bright magenta
 
 const SLANT = 1.5 // columns the colour bands shift per row
 
 /**
- * Paints `text` with a left-to-right rainbow. `row` of `rows` slants the bands; the hue range
- * covers `width` plus the slant, so no row runs past the last colour.
+ * Paints `text` with the left-to-right cyan → purple gradient. `row` of `rows` slants the bands;
+ * the range covers `width` plus the slant, so no row runs past the last colour.
  */
-function rainbow(text: string, level: ColorLevel, row = 0, width = [...text].length, rows = 1): string {
+function gradient(text: string, level: ColorLevel, row = 0, width = [...text].length, rows = 1): string {
   if (level === 0) return text
   const span = Math.max(width - 1 + (rows - 1) * SLANT, 1)
   let out = ''
@@ -117,8 +128,7 @@ function rainbow(text: string, level: ColorLevel, row = 0, width = [...text].len
       out += ch
     } else {
       const t = Math.min(Math.max((col + row * SLANT) / span, 0), 1)
-      const hue = t * 300 // red → magenta
-      const rgb = hsl(hue, 0.9, 0.62)
+      const rgb = gradientAt(t)
       const code =
         level === 3 ? `38;2;${rgb.join(';')}` : level === 2 ? `38;5;${to256(rgb)}` : `${BASIC[Math.min(Math.floor(t * BASIC.length), BASIC.length - 1)]}`
       out += `\x1b[${code}m${ch}`
@@ -138,8 +148,8 @@ export function cliVersion(): string {
 }
 
 /**
- * The rainbow anoDB banner, sized for a terminal of `columns`: the big art when it fits, else a
- * one-line logo. Ends with a newline.
+ * The cyan → purple anoDB banner, sized for a terminal of `columns`: the big art when it fits,
+ * else a one-line logo. Ends with a newline.
  */
 export function banner(opts: { level: ColorLevel; columns?: number; version?: string }): string {
   const { level, version } = opts
@@ -148,7 +158,7 @@ export function banner(opts: { level: ColorLevel; columns?: number; version?: st
   const rows = artRows()
   const artWidth = [...rows[0]!].length
   const columns = opts.columns || 80
-  if (columns < artWidth + 2) return `\n  ${rainbow('anoDB', level)}  ${dim(tagline)}\n`
-  const art = rows.map((r, i) => `  ${rainbow(r, level, i, artWidth, rows.length)}`).join('\n')
+  if (columns < artWidth + 2) return `\n  ${gradient('anoDB', level)}  ${dim(tagline)}\n`
+  const art = rows.map((r, i) => `  ${gradient(r, level, i, artWidth, rows.length)}`).join('\n')
   return `\n${art}\n  ${dim(tagline)}\n`
 }

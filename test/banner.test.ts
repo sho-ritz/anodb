@@ -4,7 +4,7 @@ import { artRows, banner, cliVersion, colorLevel } from '../src/cli/banner.js'
 // eslint-disable-next-line no-control-regex
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '')
 
-describe('rainbow banner', () => {
+describe('anoDB banner', () => {
   it('draws anoDB as rows of equal width', () => {
     const rows = artRows()
     expect(rows).toHaveLength(6)
@@ -22,18 +22,22 @@ describe('rainbow banner', () => {
     expect(out).toContain('Absolutely No DB  v1.2.3')
   })
 
-  it('paints a left-to-right rainbow in truecolor, 256 and 16 colours', () => {
+  it('paints a left-to-right cyan → purple gradient in truecolor, 256 and 16 colours', () => {
     const tc = banner({ level: 3, columns: 100 })
-    const hues = [...tc.split('\n')[4]!.matchAll(/38;2;(\d+);(\d+);(\d+)m/g)].map((m) => m.slice(1).map(Number))
-    expect(hues.length).toBeGreaterThan(20)
-    expect(hues[0]![0]).toBeGreaterThan(hues[0]![2]!) // starts warm (red/orange)…
-    expect(hues.at(-1)![2]).toBeGreaterThan(hues.at(-1)![1]!) // …ends purple/magenta
+    const rgbs = [...tc.split('\n')[4]!.matchAll(/38;2;(\d+);(\d+);(\d+)m/g)].map((m) => m.slice(1).map(Number))
+    expect(rgbs.length).toBeGreaterThan(20)
+    const [r0, g0] = rgbs[0]!
+    expect(g0).toBeGreaterThan(r0! + 80) // starts cyan (green + blue high, red low)…
+    const [r1, g1, b1] = rgbs.at(-1)!
+    expect(b1).toBe(255) // …ends purple (blue high, red above green)
+    expect(r1).toBeGreaterThan(g1!)
     expect(strip(tc)).toBe(banner({ level: 0, columns: 100 }))
 
     expect(banner({ level: 2, columns: 100 })).toMatch(/\x1b\[38;5;\d+m/)
     const basic = banner({ level: 1, columns: 100 })
-    expect(basic).toContain('\x1b[31m')
-    expect(basic).toContain('\x1b[35m')
+    expect(basic).toContain('\x1b[96m') // cyan
+    expect(basic).toContain('\x1b[95m') // magenta
+    expect(basic).not.toContain('\x1b[31m') // no red
   })
 
   it('falls back to a one-line logo in a narrow terminal', () => {
