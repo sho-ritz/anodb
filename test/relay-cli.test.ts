@@ -45,6 +45,58 @@ describe('anodb relay deploy', () => {
     expect(readFileSync(join(dir, 'wrangler.toml'), 'utf8')).toContain('RELAY_KINDS = "*"')
   })
 
+  it('--blobs creates the R2 bucket once, binds it, keeps the upload path and can be removed', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'anodb-relay-cli-'))
+    const buckets: string[] = []
+    const calls: string[] = []
+    const run: Runner = async (_cmd, args) => {
+      const sub = args.slice(2)
+      calls.push(sub[0] === 'r2' ? sub.slice(0, 3).join(' ') : sub[0]!)
+      if (sub[0] === 'whoami') return { code: 0, stdout: 'You are logged in' }
+      if (sub.join(' ') === 'r2 bucket list') return { code: 0, stdout: buckets.map((b) => `name:           ${b}\ncreation_date:  2026-11-30T00:00:00.000Z`).join('\n\n') }
+      if (sub.slice(0, 3).join(' ') === 'r2 bucket create') return buckets.push(sub[3]!), { code: 0, stdout: `Created bucket '${sub[3]}'` }
+      if (sub[0] === 'deploy') return { code: 0, stdout: '  https://files.alice.workers.dev\n' }
+      return { code: 1, stdout: '' }
+    }
+    const out: string[] = []
+    const state = await runRelay('deploy', { lang: 'en', name: 'files', blobs: true }, { cwd, run, log: (s) => out.push(s) })
+    expect(calls).toEqual(['whoami', 'r2 bucket list', 'r2 bucket create', 'deploy'])
+    expect(buckets).toEqual(['files-blobs'])
+    const path = state?.blobs?.uploadPath
+    expect(path).toMatch(/^\/u\/[0-9a-f]{32}$/)
+    expect(state?.blobUrl).toBe(`https://files.alice.workers.dev${path}`)
+    expect(out.join('\n')).toContain(`blobServers: ['https://files.alice.workers.dev${path}']`)
+    const dir = join(cwd, '.anodb/relay')
+    const toml = readFileSync(join(dir, 'wrangler.toml'), 'utf8')
+    expect(toml).toContain('binding = "BLOBS"')
+    expect(toml).toContain('bucket_name = "files-blobs"')
+    expect(toml).toContain(`BLOSSOM_UPLOAD_PATH = "${path}"`)
+
+    // Next deploy without the flag: still on, same path, bucket not created again.
+    calls.length = 0
+    const again = await runRelay('deploy', { lang: 'en' }, { cwd, run, log: () => {} })
+    expect(calls).toEqual(['whoami', 'r2 bucket list', 'deploy'])
+    expect(again?.blobs?.uploadPath).toBe(path)
+
+    // --no-blobs drops the binding and says the bucket is kept.
+    const log: string[] = []
+    const off = await runRelay('deploy', { lang: 'en', blobs: false }, { cwd, run, log: (s) => log.push(s) })
+    expect(off?.blobs).toBeUndefined()
+    expect(readFileSync(join(dir, 'wrangler.toml'), 'utf8')).not.toContain('r2_buckets')
+    expect(log.join('\n')).toContain('"files-blobs" and its files are kept')
+  })
+
+  it('--blobs explains how to enable R2 when the bucket cannot be created', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'anodb-relay-cli-'))
+    const run: Runner = async (_cmd, args) => {
+      const sub = args.slice(2)
+      if (sub[0] === 'whoami') return { code: 0, stdout: 'You are logged in' }
+      if (sub[0] === 'r2') return { code: 1, stdout: '' }
+      return { code: 0, stdout: '' }
+    }
+    await expect(runRelay('deploy', { lang: 'en', blobs: true }, { cwd, run, log: () => {} })).rejects.toThrow(/enabled in the Cloudflare dashboard/)
+  })
+
   it('dry run builds without login; options are validated', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'anodb-relay-cli-'))
     const w = fakeWrangler(false)

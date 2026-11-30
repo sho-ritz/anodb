@@ -396,6 +396,9 @@ await db.blobs.delete(ref)                        // only from the device that u
 - Servers see only ciphertext, its size, upload time and your IP. Each upload is signed by a throwaway key.
 - Downloads are verified against the sha256, so a server cannot alter a file; other servers are tried on failure.
 - Default servers: `DEFAULT_BLOB_SERVERS` (public servers that accept encrypted uploads). **Most public Blossom servers only accept images/video and reject ciphertext**, and none guarantee retention — use `blobServers` to add your own or paid servers.
+- **Your own server on R2**: `npx anodb relay deploy --blobs` adds a Blossom server on a Cloudflare R2
+  bucket to your relay Worker and prints its upload URL for `blobServers`
+  ([details](#files-on-r2-blossom)).
 
 ## Relays
 
@@ -440,6 +443,35 @@ it already stores are kept. Set `CLOUDFLARE_API_TOKEN` to deploy from CI.
 - **Who can use it**: the relay is open. Anyone who knows the URL can publish the accepted kinds.
   Events are encrypted and signed, so this does not expose your data. NIP-42 (allowing only
   authenticated connections) is not implemented yet.
+
+#### Files on R2 (Blossom)
+
+`--blobs` makes the same Worker a Blossom server for anoDB's encrypted files, stored in an R2 bucket
+of your account:
+
+```sh
+npx anodb relay deploy --blobs
+# ✔ Your relay is live: wss://anodb-relay.<your-account>.workers.dev
+# ✔ File storage (Blossom on R2) is live too: https://anodb-relay.<your-account>.workers.dev/u/<token>
+```
+
+```ts
+createAnoDB({ ..., relays: ['wss://anodb-relay.…'], blobServers: ['https://anodb-relay.…/u/<token>'] })
+```
+
+- **R2 has to be enabled** on the account first (Cloudflare dashboard → R2; it asks for a payment
+  method). The free tier includes 10 GB of storage, and downloads cost no egress. The command
+  creates the bucket `<worker>-blobs` on the first run.
+- **Reading is public** at the Worker's origin (`GET /<sha256>`, cached as immutable). The files
+  are ciphertext, and only members of the space have the key.
+- **Uploading and deleting** need the upload URL (`/u/<token>`, kept in `.anodb/relay/relay.json`)
+  and a BUD-11 authorization. Only the uploading device can delete a file. The token keeps
+  unrelated uploads out. It is not a password: once it is in your app, anyone who reads the app's
+  code can upload.
+- **Uploads** stream to R2, which checks the sha256 on the way in; the Worker never holds the whole
+  file. The limit is 100 MB per file (Cloudflare's request size on the Free and Pro plans).
+- Later deploys keep file storage on with the same URL. `--no-blobs` removes it from the Worker;
+  the bucket and its files are kept. `npx anodb relay dev --blobs` runs it locally on a local R2.
 
 ## Sync health
 
