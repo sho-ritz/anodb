@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1 — arrow-key choices in `init`
+
+- `npx @anodb/cli init`: choices are picked with ↑ / ↓ (or j / k, or a digit) and Enter, instead of
+  typing the number. Without a terminal (piped input, CI) it still asks for the number.
+
 ## 0.13.0 — moving NestJS / Prisma apps
 
 - `npx @anodb/cli init` moves an existing NestJS / Prisma app onto anoDB on a PostgreSQL server.
