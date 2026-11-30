@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed (PGlite / PostgreSQL): writes from other connections could be lost.** When several
+  outside transactions (Prisma, psql…) committed out of order, taking a batch of queued writes
+  could also remove queued writes it had not read. Their row was then removed when a later update
+  of it arrived alone. Batches now remove exactly the queued writes they read. Affects 0.13.0 and
+  0.13.1.
+
 ## 0.13.1 — arrow-key choices in `init`
 
 - `npx @anodb/cli init`: choices are picked with ↑ / ↓ (or j / k, or a digit) and Enter, instead of
