@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.2 — anoDB banner in `init`
 
 - `npx @anodb/cli init` and `--help` open with an anoDB banner in the logo's cyan → purple
   gradient (truecolor, 256 or 16 colours as the terminal supports; a one-line logo in narrow
