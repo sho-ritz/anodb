@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.1 — arrow-key choices in `init`
 
 - `npx @anodb/cli init`: choices are picked with ↑ / ↓ (or j / k, or a digit) and Enter, instead of
   typing the number. Without a terminal (piped input, CI) it still asks for the number.
