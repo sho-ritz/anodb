@@ -49,7 +49,8 @@ describe('PGlite driver: SQL-like API on Postgres', () => {
       priority: 'bigint',
       score: 'double precision',
       meta: 'jsonb',
-      createdAt: 'bigint',
+      createdAt: 'timestamp with time zone',
+      updatedAt: 'timestamp with time zone',
     })
     expect(await db.execute('SELECT done, meta FROM todo')).toEqual([{ done: true, meta: { tags: ['x'] } }])
 

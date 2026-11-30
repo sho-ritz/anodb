@@ -61,8 +61,61 @@ describe.skipIf(!up)('pg driver: SQL-like API on a Postgres server', () => {
       priority: 'bigint',
       score: 'double precision',
       meta: 'jsonb',
-      createdAt: 'bigint',
+      createdAt: 'timestamp with time zone',
+      updatedAt: 'timestamp with time zone',
     })
+  })
+
+  it('times are timestamptz for other tools and epoch ms in anoDB, also in comparisons', async () => {
+    const { db, other } = await pgdb()
+    const before = Date.now() - 1
+    await db.insertInto('todo').values({ title: 'a' }).execute()
+    const [row] = await db.selectFrom('todo').select(['id', 'createdAt', 'updatedAt']).execute()
+    expect(row!.createdAt).toBeGreaterThanOrEqual(before)
+    expect(row!.updatedAt).toBeGreaterThanOrEqual(row!.createdAt!)
+    // Another tool reads dates, equal to anoDB's milliseconds.
+    const [seen] = await outside(other, 'SELECT "createdAt", "updatedAt" FROM todo')
+    expect(seen.createdAt).toBeInstanceOf(Date)
+    expect(seen.createdAt.getTime()).toBe(row!.createdAt)
+    // Numbers compared with createdAt / updatedAt work as on SQLite (=, >, IN).
+    expect(await db.selectFrom('todo').select('title').where('updatedAt', '>=', before).execute()).toEqual([{ title: 'a' }])
+    expect(await db.selectFrom('todo').select('title').where('updatedAt', '<', before).execute()).toEqual([])
+    expect(await db.selectFrom('todo').select('title').where('createdAt', '=', row!.createdAt!).execute()).toEqual([{ title: 'a' }])
+    expect(await db.selectFrom('todo').select('title').where('createdAt', 'in', [row!.createdAt!, 1]).execute()).toEqual([{ title: 'a' }])
+    // Raw SQL results convert too.
+    expect(await db.execute('SELECT "createdAt" FROM todo')).toEqual([{ createdAt: row!.createdAt }])
+    let live: unknown[] = []
+    const stop = db.subscribe(db.selectFrom('todo').select(['title', 'updatedAt']).where('updatedAt', '>', before), (rows) => (live = rows))
+    await until(() => live.length === 1)
+    expect(live).toEqual([{ title: 'a', updatedAt: expect.any(Number) }])
+    stop()
+  })
+
+  it('rebuilds tables from 0.13 (BIGINT times) as timestamptz, keeping the rows', async () => {
+    const url = await freshPgDatabase()
+    const ks = memoryKeyStore()
+    const mk = () => createAnoDB({ appId: 'p', schema, driver: pgDriver(new pg.Pool({ connectionString: url })), keyStore: ks, relays: [] })
+    const a = await mk()
+    await a.insertInto('todo').values({ title: 'kept', done: true }).execute()
+    const [{ createdAt }] = (await a.selectFrom('todo').select('createdAt').execute()) as Array<{ createdAt: number }>
+    await a.close()
+    // What 0.13 left behind: BIGINT times, and a schema fingerprint without the timestamptz marker.
+    const other = await pgPool(url)
+    await other.query(`ALTER TABLE todo
+      ALTER "createdAt" TYPE bigint USING (extract(epoch FROM "createdAt") * 1000)::bigint,
+      ALTER "updatedAt" DROP DEFAULT,
+      ALTER "updatedAt" TYPE bigint USING (extract(epoch FROM "updatedAt") * 1000)::bigint,
+      ALTER "updatedAt" SET DEFAULT 0`)
+    await other.query(`UPDATE anodb_meta SET value = left(value, -3) WHERE key LIKE 'schema:%' AND value LIKE '%|ts'`)
+    const b = await mk()
+    const types = await outside(other, `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'todo' AND column_name IN ('createdAt', 'updatedAt')`)
+    expect(types.map((t) => t.data_type)).toEqual(['timestamp with time zone', 'timestamp with time zone'])
+    expect(await b.selectFrom('todo').select(['title', 'done', 'createdAt']).execute()).toEqual([{ title: 'kept', done: true, createdAt }])
+    // Writes from other tools are still picked up after the rebuild.
+    await other.query(`UPDATE todo SET title = 'edited'`)
+    await b.syncExternalWrites()
+    expect(await b.selectFrom('todo').select('title').execute()).toEqual([{ title: 'edited' }])
+    await b.close()
   })
 
   it('accepts Postgres SQL writes with $n parameters', async () => {

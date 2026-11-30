@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Breaking (PGlite / PostgreSQL): `createdAt` and `updatedAt` are `timestamptz` columns** instead
+  of BIGINT, so Prisma (`DateTime`), Drizzle and psql see dates. anoDB's API is unchanged: they still
+  read as epoch milliseconds through Kysely and `db.execute`, and numbers compared with them in
+  Kysely queries are converted.
+  - Raw SQL that compares them with numbers needs `to_timestamp($1 / 1000.0)`.
+  - Code of other tools that read them as numbers now gets dates.
+  - Existing tables are rebuilt from anoDB's data when the database opens; the rows and their
+    times are kept.
+  - `init` writes `DateTime? @db.Timestamptz` / `DateTime @default(dbgenerated()) @db.Timestamptz`
+    into `schema.prisma`.
+  - SQLite is unchanged.
 - **`npx anodb relay deploy --blobs`: your own file storage on Cloudflare R2.** The relay Worker
   also becomes a Blossom server (BUD-01/02/11) for `db.blobs`, on an R2 bucket of your account.
   Most public Blossom servers reject ciphertext, so this gives anoDB's encrypted files a home you

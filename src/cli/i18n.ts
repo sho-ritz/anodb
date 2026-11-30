@@ -81,7 +81,7 @@ const ja = {
   nextNest:
     '  AnodbModule が起動時に anoDB を開きます（.env は @nestjs/config の ConfigModule か node --env-file で読み込んでください）。@Inject(ANODB) で Kysely の API も使えます',
   nextPrisma:
-    '  Prisma はそのまま使えます。直すのは次の点です: 主キーが (space, id) なので id だけで探すときは findUnique ではなく findFirst、時刻と Int は BigInt（JSON にする前に Number() に）、id は UUID ではなく文字列',
+    '  Prisma はそのまま使えます。直すのは次の点です: 主キーが (space, id) なので id だけで探すときは findUnique ではなく findFirst、Int は BigInt（JSON にする前に Number() に）、createdAt / updatedAt は anoDB が設定する DateTime、id は UUID ではなく文字列',
   nextPrismaDropped: (fields: string) => `  anoDB に移さなかったフィールド（リレーションなど）: ${fields}`,
   yes: 'はい',
   no: 'いいえ',
@@ -171,7 +171,7 @@ const en: Messages = {
   nextNest:
     '  AnodbModule opens anoDB at startup (load .env with @nestjs/config ConfigModule or node --env-file). Inject the Kysely API with @Inject(ANODB)',
   nextPrisma:
-    '  Prisma keeps working. Adjust: the primary key is (space, id), so look rows up by id with findFirst, not findUnique; times and Int are BigInt (Number() them before JSON); ids are strings, not UUIDs',
+    '  Prisma keeps working. Adjust: the primary key is (space, id), so look rows up by id with findFirst, not findUnique; Int is BigInt (Number() it before JSON), createdAt / updatedAt are DateTime set by anoDB; ids are strings, not UUIDs',
   nextPrismaDropped: (fields: string) => `  Fields not moved to anoDB (relations etc.): ${fields}`,
   yes: 'Yes',
   no: 'No',

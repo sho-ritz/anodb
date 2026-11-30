@@ -392,7 +392,7 @@ describe('anodb init: NestJS + Prisma on PostgreSQL', () => {
     const out = rewritePrismaSchema(parsed)
     expect(out).toContain('enum Priority') // untouched
     expect(out).toContain('generator client')
-    expect(out).toMatch(/model Todo \{[\s\S]*dueAt\s+String\?\s+@map\("due_at"\)[\s\S]*tags\s+Json\?[\s\S]*createdAt\s+BigInt\?[\s\S]*@@id\(\[space, id\]\)\n {2}@@map\("todos"\)\n\}/)
+    expect(out).toMatch(/model Todo \{[\s\S]*dueAt\s+String\?\s+@map\("due_at"\)[\s\S]*tags\s+Json\?[\s\S]*createdAt\s+DateTime\?\s+@db\.Timestamptz[\s\S]*updatedAt\s+DateTime\s+@default\(dbgenerated\(\)\)\s+@db\.Timestamptz[\s\S]*@@id\(\[space, id\]\)\n {2}@@map\("todos"\)\n\}/)
     expect(out).not.toMatch(/@relation|Todo\[\]/)
     // running it again changes nothing, and the tables come out the same
     const again = parsePrismaSchema(out)
