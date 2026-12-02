@@ -155,6 +155,10 @@ committed. A row that fails the checks (for example an unknown `space`, or someo
 - Changing `id` or `space` of a row is refused (an exception) for every writer. Writes to the
   system columns (`createdAt`, `updatedBy`, …) are ignored.
 - Pass `pgliteDriver(pg, { close: false })` when other code keeps using `pg` after `db.close()`.
+- `createdAt` and `updatedAt` are `timestamptz` columns, so other tools see dates (Prisma
+  `DateTime`). anoDB's API still uses epoch milliseconds, as on SQLite: they read as numbers, and
+  numbers compared with them in Kysely queries (`where('updatedAt', '>', Date.now() - 60_000)`) are
+  converted. In raw SQL, compare with `to_timestamp($1 / 1000.0)`.
 
 ### A PostgreSQL server (Docker, existing databases)
 
@@ -196,7 +200,7 @@ layer. Each step asks first (`--no-prisma`, `--no-import` and `--no-wire` turn t
 - **Prisma.** Each model in `schema.prisma` is rewritten to the table anoDB creates.
   - The primary key becomes `(space, id)`.
   - Every column becomes nullable.
-  - The times anoDB keeps become `BigInt` epoch milliseconds.
+  - `createdAt` and `updatedAt` become `DateTime` (`timestamptz`), set by anoDB.
   - `DATABASE_URL` now points at anoDB's database. The old URL is kept as
     `ANODB_PREVIOUS_DATABASE_URL`.
   - `prisma migrate` is removed from the package.json scripts, and Prisma Client is regenerated.
@@ -208,7 +212,7 @@ layer. Each step asks first (`--no-prisma`, `--no-import` and `--no-wire` turn t
 What is left is the code that relies on the old table shape. TypeScript points most of it out:
 
 - `findUnique({ where: { id } })` becomes `findFirst`.
-- `BigInt` values need converting before JSON. For example, set
+- `Int` columns become `BigInt`, which needs converting before JSON. For example, set
   `BigInt.prototype.toJSON = function () { return Number(this) }` once.
 - Ids are strings, so drop `ParseUUIDPipe`.
 
@@ -528,6 +532,9 @@ import { AddMember, DeviceList, Invitations, Members, PairDevice } from '@anodb/
 | `boolean` | `boolean` | `boolean` | INTEGER (0 / 1) | BOOLEAN |
 | `json` | any JSON value | `unknown` | TEXT | JSONB |
 | `json<T>()` | `T` | `T` | TEXT | JSONB |
+
+`createdAt` / `updatedAt` read as epoch milliseconds (`number`) on every driver. They are INTEGER
+on SQLite and TIMESTAMPTZ on Postgres.
 
 ```ts
 import { defineSchema, json } from '@anodb/core'

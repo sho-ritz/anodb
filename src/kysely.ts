@@ -1,3 +1,4 @@
+import { PgTimePlugin, datesToMillis } from './pg-time.js'
 import {
   type ColumnType,
   type CompiledQuery,
@@ -60,6 +61,7 @@ export function toBindValue(v: unknown, pg = false): unknown {
   if (v === undefined || v === null) return null
   if (typeof v === 'boolean') return pg ? v : v ? 1 : 0
   if (typeof v === 'bigint') return Number(v)
+  if (v instanceof Date) return pg ? v.toISOString() : v.getTime()
   if (typeof v === 'string' || typeof v === 'number' || v instanceof Uint8Array) return v
   return JSON.stringify(v)
 }
@@ -74,7 +76,8 @@ class AnoConnection implements DatabaseConnection {
   async executeQuery<R>(q: CompiledQuery): Promise<QueryResult<R>> {
     const params = q.parameters.map((v) => toBindValue(v, this.pg))
     const r = this.inTransaction ? await this.exec.executeInTransaction(q.sql, params) : await this.exec.execute(q.sql, params)
-    return { rows: r.rows as R[], numAffectedRows: BigInt(r.changedRows) }
+    // timestamptz (createdAt / updatedAt on Postgres) reads as epoch ms, as on SQLite.
+    return { rows: (this.pg ? datesToMillis(r.rows) : r.rows) as R[], numAffectedRows: BigInt(r.changedRows) }
   }
 
   async *streamQuery<R>(q: CompiledQuery): AsyncIterableIterator<QueryResult<R>> {
@@ -123,5 +126,5 @@ export function createKysely<S extends SchemaDefinition>(exec: SqlExecutor, sche
     createIntrospector: (db) => (pg ? new PostgresIntrospector(db) : new SqliteIntrospector(db)),
   }
   // Postgres returns booleans and parsed jsonb already; SQLite needs the typed-results plugin.
-  return new Kysely<KyselyDatabase<S>>({ dialect, plugins: pg ? [] : [new TypedResultsPlugin(schema)] })
+  return new Kysely<KyselyDatabase<S>>({ dialect, plugins: pg ? [new PgTimePlugin()] : [new TypedResultsPlugin(schema)] })
 }

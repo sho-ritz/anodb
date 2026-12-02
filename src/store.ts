@@ -1,4 +1,5 @@
 import { decodeHlc } from './hlc.js'
+import { toTimestamp } from './pg-time.js'
 import { Mutex } from './mutex.js'
 import type { Change } from './protocol.js'
 import { SYS_CREATED, SYS_DELETED, createTableSql, ownerOfRow, quoteIdent, tableFingerprint, toSql } from './schema.js'
@@ -432,7 +433,8 @@ export class Store {
     this.#sh.schema = schema
     await this.transaction(async (s) => {
       for (const [table, def] of Object.entries(schema)) {
-        const fp = `${tableFingerprint(def)}|${defaultSpace}|${owner ?? ''}`
+        // `|ts`: Postgres tables with timestamptz times (0.14); older BIGINT tables are rebuilt.
+        const fp = `${tableFingerprint(def)}|${defaultSpace}|${owner ?? ''}${s.pg ? '|ts' : ''}`
         const key = `schema:${table}`
         if ((await s.getMeta(key)) === fp) continue
         if (s.pg) {
@@ -537,8 +539,9 @@ export class Store {
       space,
       rowId,
       ...cols.map((c) => toSql(def[c]!, values.get(c), this.#sh.pg)),
-      typeof created === 'number' ? created : null,
-      decodeHlc(maxHlc).millis,
+      ...(this.#sh.pg
+        ? [typeof created === 'number' ? toTimestamp(created) : null, toTimestamp(decodeHlc(maxHlc).millis)]
+        : [typeof created === 'number' ? created : null, decodeHlc(maxHlc).millis]),
       ownerOfRow(rowId),
       updatedBy,
     ]

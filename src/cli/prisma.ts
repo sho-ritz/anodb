@@ -123,7 +123,7 @@ export function droppedFields(models: PrismaModel[]): string[] {
   return out
 }
 
-function modelBlock(m: PrismaModel): string {
+function modelBlock(m: PrismaModel, ds: string): string {
   const rows: Array<[string, string]> = [
     ['space', 'String   @default(dbgenerated())'],
     ['id', 'String   @default(dbgenerated())'],
@@ -133,7 +133,8 @@ function modelBlock(m: PrismaModel): string {
     const t = `${PRISMA_TYPE[f.anodb]}?`
     rows.push([f.name, f.column === f.name ? t : `${t.padEnd(8)} @map("${f.column}")`])
   }
-  rows.push(['createdAt', 'BigInt?'], ['updatedAt', 'BigInt   @default(0)'], ['createdBy', 'String?'], ['updatedBy', 'String?'])
+  // timestamptz on Postgres (anoDB sets them; Prisma reads Date).
+  rows.push(['createdAt', `DateTime? @${ds}.Timestamptz`], ['updatedAt', `DateTime  @default(dbgenerated()) @${ds}.Timestamptz`], ['createdBy', 'String?'], ['updatedBy', 'String?'])
   const w = Math.max(...rows.map(([n]) => n.length))
   return `model ${m.name} {
 ${rows.map(([n, t]) => `  ${n.padEnd(w)} ${t}`.trimEnd()).join('\n')}
@@ -145,15 +146,17 @@ ${rows.map(([n, t]) => `  ${n.padEnd(w)} ${t}`.trimEnd()).join('\n')}
 
 /**
  * The models in anoDB's table shape: `(space, id)` primary key, the stored fields as nullable
- * columns, and anoDB's own columns (times are epoch milliseconds). Relation fields are removed:
+ * columns, and anoDB's own columns (times are `timestamptz`). Relation fields are removed:
  * anoDB tables have no foreign keys; the scalar key fields stay as ordinary columns.
  */
 export function rewritePrismaSchema(schema: PrismaSchema): string {
   let out = schema.source
+  // Native types are written with the datasource's name (`@db.Timestamptz`).
+  const ds = /^\s*datasource\s+(\w+)\s*\{/m.exec(schema.source)?.[1] ?? 'db'
   for (const [whole, name] of blocks(schema.source, 'model')) {
     const m = schema.models.find((x) => x.name === name)
     if (!m || m.adopted) continue
-    out = out.replace(whole, `// Table created and kept in sync by anoDB (src/anodb/schema). Do not run prisma migrate on it.\n${modelBlock(m)}`)
+    out = out.replace(whole, `// Table created and kept in sync by anoDB (src/anodb/schema). Do not run prisma migrate on it.\n${modelBlock(m, ds)}`)
   }
   return out
 }

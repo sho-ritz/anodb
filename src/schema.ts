@@ -109,8 +109,10 @@ export function createTableSql(table: string, def: TableDefinition, defaultSpace
   const rand = (bytes: 8 | 16) => (pg ? `substr(md5(gen_random_uuid()::text), 1, ${bytes * 2})` : `lower(hex(randomblob(${bytes})))`)
   // New rows are owned by the writer: <pubkey>-<random>.
   const id = owner && /^[0-9a-f]{64}$/.test(owner) ? `id TEXT NOT NULL DEFAULT ('${owner}-' || ${rand(8)})` : `id TEXT NOT NULL DEFAULT (${rand(16)})`
-  const int = pg ? 'BIGINT' : 'INTEGER'
-  return `CREATE TABLE ${quoteIdent(table)} (${[space, id, ...cols, `"createdAt" ${int}`, `"updatedAt" ${int} NOT NULL DEFAULT 0`, '"createdBy" TEXT', '"updatedBy" TEXT', 'PRIMARY KEY (space, id)'].join(', ')})`
+  // Postgres: timestamptz, so other tools (Prisma DateTime, psql) see dates; anoDB reads them as epoch ms.
+  const time = pg ? 'TIMESTAMPTZ' : 'INTEGER'
+  const epoch = pg ? "'epoch'" : '0'
+  return `CREATE TABLE ${quoteIdent(table)} (${[space, id, ...cols, `"createdAt" ${time}`, `"updatedAt" ${time} NOT NULL DEFAULT ${epoch}`, '"createdBy" TEXT', '"updatedBy" TEXT', 'PRIMARY KEY (space, id)'].join(', ')})`
 }
 
 /** Stable fingerprint of a table definition; projection is rebuilt when it changes. */
