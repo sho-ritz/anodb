@@ -97,7 +97,7 @@ describe.skipIf(!up)('pg driver: SQL-like API on a Postgres server', () => {
     const mk = () => createAnoDB({ appId: 'p', schema, driver: pgDriver(new pg.Pool({ connectionString: url })), keyStore: ks, relays: [] })
     const a = await mk()
     await a.insertInto('todo').values({ title: 'kept', done: true }).execute()
-    const [{ createdAt }] = (await a.selectFrom('todo').select('createdAt').execute()) as Array<{ createdAt: number }>
+    const { createdAt } = ((await a.selectFrom('todo').select('createdAt').execute()) as Array<{ createdAt: number }>)[0]!
     await a.close()
     // What 0.13 left behind: BIGINT times, and a schema fingerprint without the timestamptz marker.
     const other = await pgPool(url)
